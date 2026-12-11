@@ -9,6 +9,7 @@ const files = [
   'src/ui/debug.js',
   'src/ui/gallery.js',
   'src/ui/preview.js',
+  'src/ui/widgets.js',
   'src/ui/ui.css'
 ];
 

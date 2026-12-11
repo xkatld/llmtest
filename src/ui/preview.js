@@ -45,7 +45,11 @@ function safe_style_sheet(value) {
   return css;
 }
 
-export function create_preview(html, title) {
+function escape_text(value) {
+  return String(value ?? '').replace(/[&<>"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]);
+}
+
+function preview_document(html, title) {
   const source = document.createElement('template');
   const output = document.createElement('div');
   source.innerHTML = String(html ?? '');
@@ -81,12 +85,56 @@ export function create_preview(html, title) {
     }
   }
   copy_nodes(source.content.childNodes, output);
+  return `<!doctype html><meta charset="utf-8"><title>${escape_text(title)}</title><meta http-equiv="Content-Security-Policy" content="${CSP}">${output.innerHTML}`;
+}
+
+export function create_preview(html, title) {
   const frame = document.createElement('iframe');
   frame.title = title;
   frame.className = 'block w-full aspect-video border-0 bg-white';
   frame.setAttribute('sandbox', '');
   frame.referrerPolicy = 'no-referrer';
   frame.loading = 'lazy';
-  frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">${output.innerHTML}`;
+  frame.srcdoc = preview_document(html, title);
   return frame;
+}
+
+function open_in_new_window(html, title) {
+  const url = URL.createObjectURL(new Blob([preview_document(html, title)], { type: 'text/html;charset=utf-8' }));
+  const opened = window.open(url, '_blank', 'noopener,noreferrer');
+  if (!opened) {
+    URL.revokeObjectURL(url);
+    return false;
+  }
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return true;
+}
+
+export function create_preview_block(html, title) {
+  const frame = create_preview(html, title);
+  const box = document.createElement('div');
+  box.className = 'bg-slate-50';
+  const stage = document.createElement('div');
+  stage.className = 'relative overflow-hidden';
+  const placeholder = document.createElement('div');
+  placeholder.className = 'pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-50 text-sm text-slate-500';
+  placeholder.textContent = '预览加载中';
+  placeholder.setAttribute('role', 'status');
+  frame.addEventListener('load', () => placeholder.remove());
+  stage.append(frame, placeholder);
+  const bar = document.createElement('div');
+  bar.className = 'flex items-center justify-between gap-2 border-t border-slate-100 px-4 py-2 text-sm text-slate-500';
+  const note = document.createElement('span');
+  note.className = 'min-w-0 truncate';
+  note.textContent = '沙箱预览';
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'ui-secondary shrink-0';
+  open.textContent = '新窗口打开';
+  open.onclick = () => {
+    if (!open_in_new_window(html, title)) note.textContent = '浏览器拦截了新窗口';
+  };
+  bar.append(note, open);
+  box.append(stage, bar);
+  return box;
 }

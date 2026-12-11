@@ -8,7 +8,7 @@
 .ui-tab {
   @apply cursor-pointer rounded-xl px-5 py-2 text-sm font-medium text-slate-600;
 }
-.ui-tab[aria-pressed="true"] {
+.ui-tab[aria-selected="true"] {
   @apply bg-white text-sky-800 shadow-sm;
 }
 .ui-control {
