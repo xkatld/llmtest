@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PREVIEW_CSP, preview_document, sanitize_html } from '../src/core/sanitize.js';
+import { PREVIEW_ANIMATED_CSP, PREVIEW_CSP, has_script, preview_document, sanitize_html } from '../src/core/sanitize.js';
 
 test('拦截脚本与事件属性', () => {
   const html = sanitize_html('<div onclick="alert(1)" class="卡片"><script>alert(2)</script><p onmouseover=x>文本</p><img src=x onerror=alert(3)><a href="javascript:alert(4)">链接</a></div>');
@@ -46,7 +46,8 @@ test('剔除未授权标签及其子树', () => {
 test('样式表清洗', () => {
   const html = sanitize_html('<style>div { color: blue } @media screen { div { color: red } } @keyframes spin { from { opacity: 0 } to { opacity: 1 } } .bad { background: url(https://example.com/a.png) }</style><div>文本</div>');
   assert.equal(html.includes('div {color: blue;}'), true);
-  assert.equal(html.includes('@media'), false);
+  assert.equal(html.includes('@media screen {'), true);
+  assert.equal(html.includes('div {color: red;}'), true);
   assert.equal(html.includes('@keyframes spin'), true);
   assert.equal(html.includes('opacity: 0'), true);
   assert.equal(html.includes('example.com'), false);
@@ -162,4 +163,149 @@ test('危险容器整树剔除', () => {
   const html = sanitize_html('<div>前<iframe src="https://example.com"><p>内嵌</p></iframe><object><p>对象</p></object><embed src="x"><template><p>模板</p></template><form><p>表单</p></form><noscript><p>无脚本</p></noscript><math><p>公式</p></math><link rel="stylesheet"><meta charset="utf-8"><base href="/">后</div>');
   assert.equal(html, '<div>前后</div>');
   assert.equal(sanitize_html('<div>前<svg><script>alert(1)</script><circle cx="1" cy="1" r="1"></circle></svg>后</div>').includes('alert'), false);
+});
+
+test('SVG 动画与引用标签保留', () => {
+  const html = sanitize_html('<svg viewBox="0 0 10 10"><defs><symbol id="s"><circle cx="2" cy="2" r="1"></circle></symbol><filter id="f"><feGaussianBlur stdDeviation="2"></feGaussianBlur><feOffset in="SourceGraphic" in2="blur" result="o"></feOffset><feBlend in="o" in2="SourceGraphic" mode="multiply"></feBlend><feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"></feColorMatrix><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2"></feTurbulence><feMerge><feMergeNode in="o"></feMergeNode></feMerge><feDropShadow stdDeviation="1" flood-color="#000" flood-opacity="0.5"></feDropShadow><feImage href="#s" result="i"></feImage></filter><marker id="m" markerWidth="4" markerHeight="4" refX="1" refY="1" orient="auto"><path d="M0 0 L4 2 L0 4 z"></path></marker></defs><use href="#s"></use><rect x="1" y="1" width="8" height="8" filter="url(#f)" stroke-dasharray="4 2" stroke-miterlimit="2" fill-rule="evenodd" clip-rule="evenodd" vector-effect="non-scaling-stroke" paint-order="stroke" dominant-baseline="middle" alignment-baseline="middle"><animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="2s" repeatCount="indefinite" additive="sum" accumulate="none"></animateTransform></rect><circle cx="5" cy="5" r="2" fill="#fff"><animate attributeName="r" values="1;2;1" keyTimes="0;0.5;1" calcMode="spline" keySplines="0.42 0 0.58 1" begin="0s" dur="1s" fill="freeze"></animate><set to="3" dur="1s"></set><animateMotion path="M0 0 L10 10" rotate="auto" dur="3s" repeatCount="1"></animateMotion></circle></svg>');
+  assert.equal(html.includes('<symbol id="s">'), true);
+  assert.equal(html.includes('<filter id="f">'), true);
+  assert.equal(html.includes('<feGaussianBlur stdDeviation="2">'), true);
+  assert.equal(html.includes('<feOffset in="SourceGraphic" in2="blur" result="o">'), true);
+  assert.equal(html.includes('<feBlend in="o" in2="SourceGraphic" mode="multiply">'), true);
+  assert.equal(html.includes('<feColorMatrix type="matrix"'), true);
+  assert.equal(html.includes('<feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2">'), true);
+  assert.equal(html.includes('<feMerge><feMergeNode in="o"></feMergeNode></feMerge>'), true);
+  assert.equal(html.includes('<feDropShadow stdDeviation="1" flood-color="#000" flood-opacity="0.5">'), true);
+  assert.equal(html.includes('<feImage href="#s" result="i">'), true);
+  assert.equal(html.includes('<marker id="m" markerWidth="4" markerHeight="4" refX="1" refY="1" orient="auto">'), true);
+  assert.equal(html.includes('<use href="#s"></use>'), true);
+  assert.equal(html.includes('stroke-dasharray="4 2"'), true);
+  assert.equal(html.includes('stroke-miterlimit="2"'), true);
+  assert.equal(html.includes('fill-rule="evenodd"'), true);
+  assert.equal(html.includes('clip-rule="evenodd"'), true);
+  assert.equal(html.includes('vector-effect="non-scaling-stroke"'), true);
+  assert.equal(html.includes('paint-order="stroke"'), true);
+  assert.equal(html.includes('dominant-baseline="middle"'), true);
+  assert.equal(html.includes('alignment-baseline="middle"'), true);
+  assert.equal(html.includes('type="rotate"'), true);
+  assert.equal(html.includes('from="0"'), true);
+  assert.equal(html.includes('to="360"'), true);
+  assert.equal(html.includes('dur="2s"'), true);
+  assert.equal(html.includes('repeatCount="indefinite"'), true);
+  assert.equal(html.includes('additive="sum"'), true);
+  assert.equal(html.includes('accumulate="none"'), true);
+  assert.equal(html.includes('values="1;2;1"'), true);
+  assert.equal(html.includes('keyTimes="0;0.5;1"'), true);
+  assert.equal(html.includes('calcMode="spline"'), true);
+  assert.equal(html.includes('keySplines="0.42 0 0.58 1"'), true);
+  assert.equal(html.includes('begin="0s"'), true);
+  assert.equal(html.includes('fill="freeze"'), true);
+  assert.equal(html.includes('<set to="3" dur="1s"></set>'), true);
+  assert.equal(html.includes('<animateMotion path="M0 0 L10 10" rotate="auto" dur="3s" repeatCount="1">'), true);
+  assert.equal(html.includes('attributeName="transform"'), true);
+  assert.equal(html.includes('attributeName="r"'), true);
+});
+
+test('动画目标属性限定非事件名', () => {
+  const html = sanitize_html('<svg><animate attributeName="opacity" values="0;1" dur="1s"></animate><animate attributeName="onclick" dur="1s"></animate></svg>');
+  assert.equal(html.includes('attributeName="opacity"'), true);
+  assert.equal(html.includes('attributeName="onclick"'), false);
+  assert.equal(html.includes('onclick'), false);
+});
+
+test('引用属性仅允许片段', () => {
+  const html = sanitize_html('<svg><use href="https://example.com/a.svg"></use><use xlink:href="data:image/svg+xml;base64,PHN2Zz4="></use><use href="#ok"></use></svg>');
+  assert.equal(html.includes('example.com'), false);
+  assert.equal(html.includes('data:'), false);
+  assert.equal(html.includes('xlink'), false);
+  assert.equal(html.includes('<use href="#ok"></use>'), true);
+});
+
+test('CSS 动画与变量保留', () => {
+  const html = sanitize_html('<style>@media screen and (max-width: 600px) { .a { animation: spin 2s linear infinite; animation-name: spin; animation-duration: 2s; animation-timing-function: linear; animation-iteration-count: infinite; animation-fill-mode: both; animation-play-state: running; transform-origin: center; transform-box: fill-box; transition: opacity 1s ease; transition-property: opacity; transition-duration: 1s; transition-delay: 0s; transition-timing-function: ease; will-change: transform; mix-blend-mode: multiply; backdrop-filter: blur(4px); clip-path: circle(50%); aspect-ratio: 4 / 3; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); inset: 0; pointer-events: none; visibility: visible; filter: drop-shadow(0 0 4px #000); --brand: #f00; color: var(--brand) !important; width: fit-content(200px); padding: env(safe-area-inset-top) } } @supports (display: grid) { .b { display: grid } } @font-face { font-family: X; src: url(data:font/woff2;base64,AAAA) } @font-face { font-family: Y; src: url(https://example.com/f.woff2) }</style><div class="a">文本</div>');
+  assert.equal(html.includes('@media screen and (max-width: 600px) {'), true);
+  assert.equal(html.includes('animation: spin 2s linear infinite;'), true);
+  assert.equal(html.includes('animation-name: spin;'), true);
+  assert.equal(html.includes('animation-fill-mode: both;'), true);
+  assert.equal(html.includes('animation-play-state: running;'), true);
+  assert.equal(html.includes('transform-origin: center;'), true);
+  assert.equal(html.includes('transform-box: fill-box;'), true);
+  assert.equal(html.includes('transition: opacity 1s ease;'), true);
+  assert.equal(html.includes('transition-timing-function: ease;'), true);
+  assert.equal(html.includes('will-change: transform;'), true);
+  assert.equal(html.includes('mix-blend-mode: multiply;'), true);
+  assert.equal(html.includes('backdrop-filter: blur(4px);'), true);
+  assert.equal(html.includes('clip-path: circle(50%);'), true);
+  assert.equal(html.includes('aspect-ratio: 4 / 3;'), true);
+  assert.equal(html.includes('gap: 8px;'), true);
+  assert.equal(html.includes('grid-template-columns: repeat(2, minmax(0, 1fr));'), true);
+  assert.equal(html.includes('inset: 0;'), true);
+  assert.equal(html.includes('pointer-events: none;'), true);
+  assert.equal(html.includes('visibility: visible;'), true);
+  assert.equal(html.includes('filter: drop-shadow(0 0 4px #000);'), true);
+  assert.equal(html.includes('--brand: #f00;'), true);
+  assert.equal(html.includes('color: var(--brand) !important;'), true);
+  assert.equal(html.includes('width: fit-content(200px);'), true);
+  assert.equal(html.includes('padding: env(safe-area-inset-top);'), true);
+  assert.equal(html.includes('@supports (display: grid) {'), true);
+  assert.equal(html.includes('@font-face {font-family: X;src: url(data:font/woff2;base64,AAAA);}'), true);
+  assert.equal(html.includes('example.com'), false);
+  assert.equal(html.includes('<div class="a">文本</div>'), true);
+});
+
+test('扩充白名单后安全边界不变', () => {
+  const html = sanitize_html('<style>@import url("https://x/a.css"); .a { behavior: url(data:text/html,x) } .b { -moz-binding: url(data:text/xml,x) } .c { background: url(https://example.com/a.png) } .d { width: expression(alert(1)) }</style><svg><animate attributeName="onload" to="javascript:alert(1)"></animate><use xlink:href="https://example.com/x"></use></svg><button onclick="alert(1)">按钮</button><nav class="n">导航</nav><aside>侧栏</aside><script>alert(1)</script>');
+  assert.equal(html.includes('@import'), false);
+  assert.equal(html.includes('a.css'), false);
+  assert.equal(html.includes('behavior'), false);
+  assert.equal(html.includes('binding'), false);
+  assert.equal(html.includes('example.com'), false);
+  assert.equal(html.includes('expression'), false);
+  assert.equal(html.includes('onload'), false);
+  assert.equal(html.includes('javascript'), false);
+  assert.equal(html.includes('alert'), false);
+  assert.equal(html.includes('onclick'), false);
+  assert.equal(html.includes('script'), false);
+  assert.equal(html.includes('<button>按钮</button>'), true);
+  assert.equal(html.includes('<nav class="n">导航</nav>'), true);
+  assert.equal(html.includes('<aside>侧栏</aside>'), true);
+});
+
+test('脚本检测', () => {
+  assert.equal(has_script('<div>文本</div>'), false);
+  assert.equal(has_script('<script>alert(1)</script>'), true);
+  assert.equal(has_script('<SCRIPT src="a.js"></SCRIPT>'), true);
+  assert.equal(has_script('<svg><script>alert(1)</script></svg>'), true);
+  assert.equal(has_script('<scriptx>文本</scriptx>'), false);
+  assert.equal(has_script(''), false);
+  assert.equal(has_script(null), false);
+});
+
+test('动画 CSP 常量', () => {
+  assert.equal(PREVIEW_ANIMATED_CSP, "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+});
+
+test('预览文档默认与 strict 模式一致', () => {
+  const strict = preview_document('<div onclick="x()">文本</div>', '作品', 'strict');
+  const fallback = preview_document('<div onclick="x()">文本</div>', '作品');
+  assert.equal(strict, fallback);
+  assert.equal(strict.includes("script-src 'none'"), true);
+  assert.equal(strict.includes('onclick'), false);
+});
+
+test('动画预览文档保留原作并注入 CSP', () => {
+  const source = '<!doctype html><html><head><title>原作</title><base href="https://evil.example/"><meta http-equiv="refresh" content="0;url=https://evil.example"></head><body><script>alert(1)</script><div>作品</div></body></html>';
+  const document_html = preview_document(source, '作品', 'animated');
+  assert.equal(document_html.includes(`<head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}"><title>原作</title>`), true);
+  assert.equal(document_html.includes('<script>alert(1)</script>'), true);
+  assert.equal(document_html.includes('refresh'), false);
+  assert.equal(document_html.includes('evil.example'), false);
+  assert.equal(document_html.includes('<div>作品</div>'), true);
+});
+
+test('动画预览文档无 head 时补 head', () => {
+  const with_doctype = preview_document('<!doctype html><div>作品</div>', '作品', 'animated');
+  assert.equal(with_doctype.startsWith(`<!doctype html><head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}"></head><div>作品</div>`), true);
+  const without_doctype = preview_document('<div>作品</div>', '作品', 'animated');
+  assert.equal(without_doctype.startsWith(`<!doctype html><head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}"></head><div>作品</div>`), true);
 });

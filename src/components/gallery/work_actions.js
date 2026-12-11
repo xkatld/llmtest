@@ -1,5 +1,15 @@
-import { preview_document } from '@/core/sanitize.js';
+import { has_script, preview_document } from '@/core/sanitize.js';
 import { work_title } from '@/core/store.js';
+
+const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+
+function escape_attribute(value) {
+  return String(value ?? '').replace(/[&<>"]/g, char => ESCAPES[char]);
+}
+
+function wrapper_document(doc, title) {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escape_attribute(title)}</title><meta name="referrer" content="no-referrer"><style>html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#fff}iframe{display:block;border:0;width:100vw;height:100vh}</style></head><body><iframe sandbox="allow-scripts" scrolling="no" srcdoc="${escape_attribute(doc)}"></iframe></body></html>`;
+}
 
 export function work_file_stem(work) {
   return work_title(work).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60) || 'work';
@@ -60,8 +70,11 @@ export function open_work_window(work) {
   if (!opened) return false;
   try {
     opened.opener = null;
+    const html = work.html ?? '';
+    const title = work_title(work);
+    const doc = preview_document(html, title, has_script(html) ? 'animated' : 'strict');
     opened.document.open();
-    opened.document.write(preview_document(work.html, work_title(work)));
+    opened.document.write(wrapper_document(doc, title));
     opened.document.close();
   } catch {
     return false;

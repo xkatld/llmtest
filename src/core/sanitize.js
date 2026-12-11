@@ -1,7 +1,10 @@
-const HTML_TAGS = new Set('div span p main section article header footer figure figcaption h1 h2 h3 strong em br'.split(' '));
-const SVG_TAGS = new Set('svg g defs path circle ellipse rect line polyline polygon text tspan title desc clipPath mask linearGradient radialGradient stop pattern'.split(' '));
-const ATTRS = new Set('id class style viewBox width height x y x1 x2 y1 y2 cx cy r rx ry d points fill fill-opacity stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin opacity transform offset stop-color stop-opacity gradientUnits gradientTransform preserveAspectRatio clip-path mask font-size text-anchor'.split(' '));
-const CSS_FUNCTIONS = new Set('calc min max clamp rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient matrix matrix3d translate translatex translatey translatez translate3d scale scalex scaley scalez scale3d rotate rotatex rotatey rotatez rotate3d skew skewx skewy perspective cubic-bezier steps linear blur brightness contrast grayscale hue-rotate invert opacity saturate sepia drop-shadow inset circle ellipse polygon path'.split(' '));
+const HTML_TAGS = new Set('div span p main section article header footer figure figcaption h1 h2 h3 strong em br button nav aside'.split(' '));
+const SVG_TAGS = new Set('svg g defs path circle ellipse rect line polyline polygon text tspan title desc clipPath mask linearGradient radialGradient stop pattern animate animateTransform animateMotion set use symbol marker filter feGaussianBlur feDropShadow feOffset feBlend feColorMatrix feTurbulence feMerge feMergeNode feImage'.split(' '));
+const ATTRS = new Set('id class style viewBox width height x y x1 x2 y1 y2 cx cy r rx ry d points fill fill-opacity stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin opacity transform offset stop-color stop-opacity gradientUnits gradientTransform preserveAspectRatio clip-path mask font-size text-anchor href xlink:href begin dur repeatCount values keyTimes keySplines from to additive accumulate calcMode path rotate markerWidth markerHeight refX refY orient filter flood-color flood-opacity stdDeviation in in2 result mode type tableValues baseFrequency numOctaves xmlns xmlns:xlink vector-effect paint-order dominant-baseline alignment-baseline stroke-dasharray stroke-miterlimit fill-rule clip-rule attributeName dx dy'.split(' '));
+const CSS_FUNCTIONS = new Set('calc min max clamp rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient matrix matrix3d translate translatex translatey translatez translate3d scale scalex scaley scalez scale3d rotate rotatex rotatey rotatez rotate3d skew skewx skewy perspective cubic-bezier steps linear blur brightness contrast grayscale hue-rotate invert opacity saturate sepia drop-shadow inset circle ellipse polygon path var env minmax fit-content repeat'.split(' '));
+const FRAGMENT_ATTRS = new Set(['href', 'xlink:href']);
+const NAMESPACE_ATTRS = new Set(['xmlns', 'xmlns:xlink']);
+const DANGEROUS_PROPERTIES = new Set(['behavior', '-moz-binding', '-ms-behavior', '-o-link', '-o-link-source']);
 const RAW_TEXT_TAGS = new Set('script style textarea title xmp iframe noembed noframes noscript plaintext'.split(' '));
 const VOID_TAGS = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
 const BREAKOUT_TAGS = new Set('b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var'.split(' '));
@@ -18,25 +21,51 @@ const ATTR_NAME = /[^\s=/>]+/y;
 const UNQUOTED_VALUE = /[^\s>]*/y;
 const COMMENT = /\/\*[\s\S]*?(?:\*\/|$)/g;
 const KEYFRAMES_AT = /@(?:-webkit-)?keyframes\b/gi;
-const URL_FRAGMENT = /url\(\s*['"]?#[\w-]+['"]?\s*\)/gi;
+const URL_TOKEN = /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi;
 const URL_CALL = /url\s*\(/i;
+const DATA_URL = /^data:[^\s"'<>]*$/i;
+const FRAGMENT_REF = /^#[^\s"'<>]*$/;
 const FUNC_NAME = /([\w-]+)\s*\(/g;
-const PROPERTY_NAME = /^[a-z-]+$/;
+const PROPERTY_NAME = /^(?:--[\w-]+|[a-z-]+)$/;
+const ATTR_SCHEME = /[a-z][a-z0-9+.-]*\s*:/i;
+const EVENT_ATTR_PREFIX = /^on/i;
+const NESTED_AT = /^@(media|supports)\b([\s\S]*)$/i;
+const FONT_FACE_AT = /^@font-face$/i;
+const AT_UNSAFE = /[\\<>{}@;]/;
 const BACKSLASH_OR_AT = /[\\@]/;
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+const SCRIPT_TAG = /<script\b/i;
+const META_REFRESH = /<meta\b[^>]*http-equiv\s*=\s*["']?\s*refresh\b[^>]*>/gi;
+const BASE_TAG = /<base\b[^>]*>(?:\s*<\/base\s*>)?/gi;
+const HEAD_OPEN = /<head\b[^>]*>/i;
+const DOCTYPE = /^\s*<!doctype\b[^>]*>/i;
 
 export const PREVIEW_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'";
+export const PREVIEW_ANIMATED_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 function strip_comments(value) {
   const text = String(value ?? '');
   return text.includes('/*') ? text.replace(COMMENT, ' ') : text;
 }
 
-function safe_css(value) {
+function scan_urls(text, allow_fragment) {
+  let unsafe = false;
+  const scanned = text.replace(URL_TOKEN, (match, double_quoted, single_quoted, bare) => {
+    const target = (double_quoted ?? single_quoted ?? bare ?? '').trim();
+    if (allow_fragment && FRAGMENT_REF.test(target)) return '';
+    if (DATA_URL.test(target)) return '';
+    unsafe = true;
+    return '';
+  });
+  if (unsafe || URL_CALL.test(scanned)) return null;
+  return scanned;
+}
+
+function safe_css(value, allow_fragment = true) {
   const text = strip_comments(value);
   const at_free = text.includes('@') ? text.replace(KEYFRAMES_AT, '') : text;
   if (BACKSLASH_OR_AT.test(at_free)) return '';
-  if (URL_CALL.test(text) && URL_CALL.test(text.replace(URL_FRAGMENT, ''))) return '';
+  if (URL_CALL.test(text) && scan_urls(text, allow_fragment) === null) return '';
   return text;
 }
 
@@ -61,16 +90,17 @@ function split_declarations(value) {
   return parts;
 }
 
-function safe_declarations(value) {
+function safe_declarations(value, allow_fragment = true) {
   let css = '';
   for (const declaration of split_declarations(String(value ?? ''))) {
     const colon = declaration.indexOf(':');
     if (colon === -1) continue;
     const property = declaration.slice(0, colon).trim().toLowerCase();
     const raw = declaration.slice(colon + 1).trim();
-    if (!property || property.startsWith('--') || !PROPERTY_NAME.test(property) || !raw) continue;
-    if (!safe_css(raw)) continue;
-    const scanned = URL_CALL.test(raw) ? raw.replace(URL_FRAGMENT, '') : raw;
+    if (!property || !PROPERTY_NAME.test(property) || DANGEROUS_PROPERTIES.has(property) || !raw) continue;
+    if (!safe_css(raw, allow_fragment)) continue;
+    const scanned = URL_CALL.test(raw) ? scan_urls(raw, allow_fragment) : raw;
+    if (scanned === null) continue;
     FUNC_NAME.lastIndex = 0;
     let unsafe = false;
     let match = FUNC_NAME.exec(scanned);
@@ -133,6 +163,18 @@ function safe_style_sheet(value) {
         if (declarations) frames += `${selector} {${declarations}}\n`;
       }
       if (frames) css += `@keyframes ${keyframes[1]} {${frames}}\n`;
+      continue;
+    }
+    if (FONT_FACE_AT.test(prelude)) {
+      const declarations = safe_declarations(rule.body, false);
+      if (declarations) css += `@font-face {${declarations}}\n`;
+      continue;
+    }
+    const nested = NESTED_AT.exec(prelude);
+    if (nested) {
+      if (AT_UNSAFE.test(nested[2]) || URL_CALL.test(nested[2])) continue;
+      const inner = safe_style_sheet(rule.body);
+      if (inner) css += `${prelude} {${inner}}\n`;
       continue;
     }
     if (!prelude || prelude.startsWith('@') || /[\\<>{}@]/.test(prelude)) continue;
@@ -271,6 +313,15 @@ function skip_element(source, index, name, lower_source) {
   return source.length;
 }
 
+function safe_attribute_value(name, raw) {
+  const value = raw.trim();
+  if (name === 'attributename' && EVENT_ATTR_PREFIX.test(value)) return null;
+  if (FRAGMENT_ATTRS.has(name)) return FRAGMENT_REF.test(value) ? value : null;
+  if (NAMESPACE_ATTRS.has(name)) return value;
+  if (ATTR_SCHEME.test(value)) return null;
+  return value;
+}
+
 function build_attributes(attributes) {
   let result = '';
   const seen = new Set();
@@ -288,7 +339,9 @@ function build_attributes(attributes) {
     const raw = decode_entities(attribute.value);
     const value = safe_css(raw);
     if (!value && raw) continue;
-    result += ` ${canonical}="${escape_text(value)}"`;
+    const safe_value = safe_attribute_value(lower_name, value);
+    if (safe_value === null) continue;
+    result += ` ${canonical}="${escape_text(safe_value)}"`;
   }
   return result;
 }
@@ -444,6 +497,27 @@ export function sanitize_html(html) {
   return output;
 }
 
-export function preview_document(html, title) {
+export function has_script(html) {
+  return SCRIPT_TAG.test(String(html ?? ''));
+}
+
+function animated_document(html) {
+  const source = String(html ?? '').replace(META_REFRESH, '').replace(BASE_TAG, '');
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}">`;
+  const head = HEAD_OPEN.exec(source);
+  if (head) {
+    const at = head.index + head[0].length;
+    return `${source.slice(0, at)}${meta}${source.slice(at)}`;
+  }
+  const doctype = DOCTYPE.exec(source);
+  if (doctype) {
+    const at = doctype.index + doctype[0].length;
+    return `${source.slice(0, at)}<head>${meta}</head>${source.slice(at)}`;
+  }
+  return `<!doctype html><head>${meta}</head>${source}`;
+}
+
+export function preview_document(html, title, mode) {
+  if (mode === 'animated') return animated_document(html);
   return `<!doctype html><meta charset="utf-8"><title>${escape_text(title)}</title><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">${sanitize_html(html)}`;
 }
