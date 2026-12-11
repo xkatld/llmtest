@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  completion_body, extract_html, is_cancelled, normalize_endpoint, read_models, request
+  completion_body, DEFAULT_RUN_PARAMETERS, extract_html, is_cancelled, normalize_endpoint, read_models, request
 } from '../src/core/provider.js';
 
 function json_response(payload, ok = true, status = 200) {
   return { ok, status, json: async () => payload };
+}
+
+function run_parameters(extra = {}) {
+  return { ...DEFAULT_RUN_PARAMETERS, custom: {}, ...extra };
 }
 
 test('接口地址校验', () => {
@@ -18,7 +22,7 @@ test('接口地址校验', () => {
   assert.throws(() => normalize_endpoint('https://example.com/v1#a'), /HTTP 或 HTTPS/);
 });
 
-test('模型列表解析', () => {
+test('模型列表解析仅保留元信息', () => {
   const models = read_models({
     data: [
       { id: 'm1', name: '模型一', context_window: 128000, max_output_tokens: 4096 },
@@ -31,20 +35,59 @@ test('模型列表解析', () => {
   assert.deepEqual(models.map(model => model.id), ['m1', 'm2']);
   assert.equal(models[0].name, '模型一');
   assert.equal(models[0].context_window, 128000);
-  assert.equal(models[0].parameters[1].default, 4096);
+  assert.equal(models[0].max_output_tokens, 4096);
+  assert.equal('parameters' in models[0], false);
+  assert.equal(models[1].context_window, null);
   assert.equal(models[1].max_output_tokens, 2048);
-  assert.equal(models[1].parameters[0].label, '上下文窗口 · 未知，可补填');
   assert.throws(() => read_models({}), /接口未返回模型列表/);
 });
 
-test('补全请求体', () => {
+test('补全请求体使用共用运行参数', () => {
   const model = { id: 'm1', context_window: 8000, max_output_tokens: 1000 };
-  const body = completion_body(model, { prompt: '你好', model_parameters: {} });
-  assert.deepEqual(body, { model: 'm1', messages: [{ role: 'user', content: '你好' }], stream: false, max_tokens: 1000 });
-  const custom = completion_body(model, { prompt: '你好', model_parameters: { m1: { max_output_tokens: 64, temperature: 0.5 } } });
-  assert.equal(custom.max_tokens, 64);
+  const body = completion_body(model, { prompt: '你好', run_parameters: run_parameters({ max_output_tokens: 32768 }) });
+  assert.deepEqual(body, { model: 'm1', messages: [{ role: 'user', content: '你好' }], stream: false, max_tokens: 32768 });
+  assert.equal('context_window' in body, false);
+  assert.equal('reasoning_effort' in body, false);
+  const custom = completion_body(model, { prompt: '你好', run_parameters: run_parameters({ custom: { temperature: 0.5, top_p: 0.9 } }) });
+  assert.equal(custom.max_tokens, 16384);
   assert.equal(custom.temperature, 0.5);
-  assert.throws(() => completion_body(model, { prompt: '你好', model_parameters: { m1: { max_output_tokens: 0 } } }), /正整数/);
+  assert.equal(custom.top_p, 0.9);
+  const missing = completion_body(model, { prompt: '你好' });
+  assert.equal(missing.max_tokens, 16384);
+  assert.throws(() => completion_body(model, { prompt: '你好', run_parameters: run_parameters({ max_output_tokens: 0 }) }), /正整数/);
+});
+
+test('思考等级字段有无', () => {
+  const model = { id: 'm1' };
+  const off = completion_body(model, { prompt: '你好', run_parameters: run_parameters({ reasoning_effort: 'off' }) });
+  assert.equal('reasoning_effort' in off, false);
+  for (const effort of ['low', 'medium', 'high', 'xhigh']) {
+    const body = completion_body(model, { prompt: '你好', run_parameters: run_parameters({ reasoning_effort: effort }) });
+    assert.equal(body.reasoning_effort, effort);
+  }
+});
+
+test('保留键不可覆盖', () => {
+  const model = { id: 'm1' };
+  const body = completion_body(model, {
+    prompt: '你好',
+    run_parameters: run_parameters({
+      reasoning_effort: 'high',
+      custom: { model: 'other', messages: [], stream: true, reasoning_effort: 'low', max_tokens: 64, temperature: 0.2 }
+    })
+  });
+  assert.equal(body.model, 'm1');
+  assert.deepEqual(body.messages, [{ role: 'user', content: '你好' }]);
+  assert.equal(body.stream, false);
+  assert.equal(body.reasoning_effort, 'high');
+  assert.equal(body.max_tokens, 64);
+  assert.equal(body.temperature, 0.2);
+  const completion = completion_body(model, {
+    prompt: '你好',
+    run_parameters: run_parameters({ custom: { max_completion_tokens: 128 } })
+  });
+  assert.equal('max_tokens' in completion, false);
+  assert.equal(completion.max_completion_tokens, 128);
 });
 
 test('提取 HTML', () => {

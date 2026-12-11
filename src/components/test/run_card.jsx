@@ -1,10 +1,9 @@
 import { useState } from 'react';
-import { Copy, Maximize2, RotateCcw } from 'lucide-react';
+import { Copy, Maximize2, RotateCcw, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { WorkPreviewDialog } from '@/components/common/work_preview';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
@@ -84,46 +83,47 @@ function RunRow({ run, name, busy, on_retry, on_preview }) {
   );
 }
 
-function RunCard({ runs, models, progress, busy, on_retry }) {
+function RunList({ runs, models, progress, busy, on_retry, on_cancel }) {
   const [preview, set_preview] = useState(null);
   const percent = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
   const name_of = model_id => models.find(model => model.id === model_id)?.name ?? model_id;
 
   return (
-    <Card>
-      <CardHeader className="flex-row items-center justify-between gap-4">
-        <CardTitle>运行</CardTitle>
-        <div className="flex shrink-0 items-center gap-3">
-          <Progress className="w-24 md:w-40" value={percent} aria-label="运行进度" />
-          <span className="text-sm tabular-nums text-muted-foreground">{progress.done} / {progress.total}</span>
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-3">
+        <Progress className="w-24 md:w-40" value={percent} aria-label="运行进度" />
+        <span className="text-sm tabular-nums text-muted-foreground">{progress.done} / {progress.total}</span>
+        {busy ? (
+          <Button type="button" variant="destructive" size="sm" className="ml-auto" onClick={on_cancel}>
+            <X />
+            取消
+          </Button>
+        ) : null}
+      </div>
+      {runs.length === 0 ? (
+        <p className="text-sm text-muted-foreground">尚未运行，返回运行参数步骤点击「开始运行」后在此显示结果。</p>
+      ) : (
+        <div className="flex flex-col divide-y">
+          {runs.map(run => (
+            <RunRow
+              key={run.model_id}
+              run={run}
+              name={name_of(run.model_id)}
+              busy={busy}
+              on_retry={on_retry}
+              on_preview={set_preview}
+            />
+          ))}
         </div>
-      </CardHeader>
-      <CardContent>
-        {runs.length === 0 ? (
-          <p className="text-sm text-muted-foreground">尚未运行，选择模型并启动测试后在此显示结果。</p>
-        ) : (
-          <div className="flex flex-col divide-y">
-            {runs.map(run => (
-              <RunRow
-                key={run.model_id}
-                run={run}
-                name={name_of(run.model_id)}
-                busy={busy}
-                on_retry={on_retry}
-                on_preview={set_preview}
-              />
-            ))}
-          </div>
-        )}
-      </CardContent>
+      )}
       <WorkPreviewDialog
         open={preview !== null}
         on_open_change={open => { if (!open) set_preview(null); }}
         html={preview?.html ?? ''}
         title={preview ? name_of(preview.model_id) : ''}
       />
-    </Card>
+    </div>
   );
 }
 
-export { RunCard };
+export { RunList };

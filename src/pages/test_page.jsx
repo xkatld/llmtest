@@ -1,103 +1,117 @@
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { normalize_endpoint } from '@/core/provider.js';
+import { clone_run_parameters, DEFAULT_RUN_PARAMETERS, validate_run_parameters } from '@/core/settings.js';
 import { use_store } from '@/core/use_store.js';
-import { ModelCard } from '@/components/test/model_card';
-import { PromptCard } from '@/components/test/prompt_card';
-import { RunCard } from '@/components/test/run_card';
-import { SettingsCard } from '@/components/test/settings_card';
+import { Stepper } from '@/components/ui/stepper';
+import { ConnectStep } from '@/components/test/connect_step';
+import { ModelStep } from '@/components/test/model_step';
+import { ParamsStep } from '@/components/test/params_step';
+import { ResultStep } from '@/components/test/result_step';
+
+const STEPS = [
+  { key: 'connect', label: '连接接口' },
+  { key: 'models', label: '选择模型' },
+  { key: 'params', label: '运行参数' },
+  { key: 'result', label: '运行结果' }
+];
+
+const MIN_CONCURRENCY = 1;
+const MAX_CONCURRENCY = 8;
+
+function to_run_parameters(settings) {
+  const source = settings?.run_parameters;
+  return validate_run_parameters(source) === null
+    ? clone_run_parameters(source)
+    : clone_run_parameters(DEFAULT_RUN_PARAMETERS);
+}
 
 function to_draft(settings) {
   return {
-    endpoint: settings.endpoint,
+    endpoint: settings.endpoint ?? '',
     api_key: '',
-    concurrency: String(settings.concurrency),
-    remember_key: settings.remember_key,
-    prompt: settings.prompt,
-    selected_model_ids: [...settings.selected_model_ids],
-    model_parameters: { ...settings.model_parameters }
+    concurrency: String(settings.concurrency ?? 1),
+    remember_key: settings.remember_key === true,
+    prompt: settings.prompt ?? '',
+    selected_model_ids: [...(settings.selected_model_ids ?? [])],
+    run_parameters: to_run_parameters(settings)
   };
 }
 
-function is_positive_integer(raw) {
+function concurrency_number(raw) {
   const text = String(raw ?? '').trim();
-  if (!/^\d+$/.test(text)) return false;
+  if (!/^\d+$/.test(text)) return null;
   const number = Number(text);
-  return Number.isSafeInteger(number) && number > 0;
+  if (!Number.isSafeInteger(number) || number < MIN_CONCURRENCY || number > MAX_CONCURRENCY) return null;
+  return number;
 }
 
-function validate(draft, models) {
-  const errors = { endpoint: '', concurrency: '', params: {} };
+function concurrency_message(raw) {
+  return concurrency_number(raw) === null ? `并发数须为 ${MIN_CONCURRENCY} 到 ${MAX_CONCURRENCY} 的整数` : '';
+}
+
+function validate(draft) {
+  const errors = { endpoint: '' };
   if (!draft.endpoint.trim()) {
     errors.endpoint = '请填写接口地址';
   } else {
     try { normalize_endpoint(draft.endpoint); } catch (error) { errors.endpoint = error.message; }
   }
-  if (!is_positive_integer(draft.concurrency)) errors.concurrency = '并发数须为正整数';
-  for (const model of models) {
-    if (!draft.selected_model_ids.includes(model.id)) continue;
-    const entry = draft.model_parameters[model.id] ?? {};
-    const known = new Set(model.parameters.map(param => param.key));
-    for (const [key, raw_value] of Object.entries(entry)) {
-      const raw = String(raw_value ?? '').trim();
-      if (known.has(key)) {
-        if (raw && !is_positive_integer(raw)) errors.params[`${model.id}.${key}`] = '须为正整数';
-      } else if (!raw) {
-        errors.params[`${model.id}.${key}`] = '请填写参数值';
-      }
-    }
-  }
-  return { errors, valid: !errors.endpoint && !errors.concurrency && Object.keys(errors.params).length === 0 };
+  return errors;
 }
 
-function build_settings(draft, models) {
-  const model_parameters = {};
-  for (const [model_id, entry] of Object.entries(draft.model_parameters)) {
-    const model = models.find(item => item.id === model_id);
-    const known = new Set((model?.parameters ?? []).map(param => param.key));
-    const next = { ...entry };
-    for (const [key, raw_value] of Object.entries(next)) {
-      const raw = String(raw_value ?? '').trim();
-      if (!raw) {
-        delete next[key];
-        continue;
-      }
-      if (known.has(key)) next[key] = Number(raw);
-      else next[key] = /^-?\d+(\.\d+)?$/.test(raw) ? Number(raw) : raw;
-    }
-    if (Object.keys(next).length) model_parameters[model_id] = next;
-  }
+function build_settings(draft, settings) {
   return {
     endpoint: draft.endpoint.trim(),
     api_key: draft.api_key,
-    concurrency: Number(String(draft.concurrency).trim()),
+    concurrency: concurrency_number(draft.concurrency) ?? settings.concurrency,
     prompt: draft.prompt,
     selected_model_ids: [...draft.selected_model_ids],
-    model_parameters,
+    run_parameters: draft.run_parameters,
     remember_key: draft.remember_key
   };
+}
+
+function next_key(key) {
+  const index = STEPS.findIndex(item => item.key === key);
+  return STEPS[index + 1]?.key ?? null;
 }
 
 function TestPage() {
   const { state, save_settings, fetch_models, start_test, retry_run, cancel, clear_key } = use_store();
   const [draft, set_draft] = useState(() => to_draft(state.settings));
-  const { errors, valid } = useMemo(() => validate(draft, state.models), [draft, state.models]);
+  const [step, set_step] = useState('connect');
+  const [visited, set_visited] = useState(['connect']);
+  const [param_error, set_param_error] = useState('');
+  const errors = useMemo(() => validate(draft), [draft]);
 
   const update = patch => set_draft(current => ({ ...current, ...patch }));
 
+  const go = key => {
+    set_step(key);
+    set_visited(current => current.includes(key) ? current : [...current, key]);
+  };
+
+  const go_back = () => {
+    const index = STEPS.findIndex(item => item.key === step);
+    if (index > 0) go(STEPS[index - 1].key);
+  };
+
   function apply_save() {
-    if (!valid) {
-      toast.error('请先修正表单中的错误');
+    if (errors.endpoint) {
+      toast.error(errors.endpoint);
       return false;
     }
-    const next = build_settings(draft, state.models);
+    const parameter_error = validate_run_parameters(draft.run_parameters);
+    if (parameter_error) {
+      set_param_error(parameter_error);
+      toast.error(parameter_error);
+      return false;
+    }
+    const next = build_settings(draft, state.settings);
     try {
       next.endpoint = normalize_endpoint(next.endpoint);
-      const endpoint_changed = next.endpoint !== state.settings.endpoint;
-      if (endpoint_changed) {
-        next.selected_model_ids = [];
-        next.model_parameters = {};
-      }
+      if (next.endpoint !== state.settings.endpoint) next.selected_model_ids = [];
       if (!save_settings(next)) {
         toast.error('设置保存失败');
         return false;
@@ -106,9 +120,7 @@ function TestPage() {
         ...current,
         endpoint: next.endpoint,
         api_key: '',
-        concurrency: String(next.concurrency),
-        selected_model_ids: next.selected_model_ids,
-        model_parameters: next.model_parameters
+        selected_model_ids: next.selected_model_ids
       }));
       return true;
     } catch (error) {
@@ -117,8 +129,10 @@ function TestPage() {
     }
   }
 
-  const handle_save = () => {
-    if (apply_save()) toast.success('设置已保存');
+  const handle_next = () => {
+    if (!apply_save()) return;
+    const target = next_key(step);
+    if (target) go(target);
   };
 
   const handle_fetch = async () => {
@@ -127,7 +141,6 @@ function TestPage() {
   };
 
   const handle_start = async () => {
-    if (!apply_save()) return;
     if (!state.models.length) {
       toast.error('请先获取模型');
       return;
@@ -140,11 +153,30 @@ function TestPage() {
       toast.error('请填写提示词');
       return;
     }
+    const parameter_error = validate_run_parameters(draft.run_parameters);
+    if (parameter_error) {
+      set_param_error(parameter_error);
+      toast.error(parameter_error);
+      return;
+    }
+    const limit_error = concurrency_message(draft.concurrency);
+    if (limit_error) {
+      set_param_error(limit_error);
+      toast.error(limit_error);
+      return;
+    }
+    set_param_error('');
+    if (!apply_save()) return;
+    go('result');
+    try { await start_test(); } catch (error) { toast.error(error.message); }
+  };
+
+  const handle_rerun = async () => {
+    if (!apply_save()) return;
     try { await start_test(); } catch (error) { toast.error(error.message); }
   };
 
   const handle_retry = async model_id => {
-    if (!apply_save()) return;
     try { await retry_run(model_id); } catch (error) { toast.error(error.message); }
   };
 
@@ -178,68 +210,83 @@ function TestPage() {
     }));
   };
 
-  const change_param = (model_id, key, value) => {
-    set_draft(current => ({
-      ...current,
-      model_parameters: {
-        ...current.model_parameters,
-        [model_id]: { ...(current.model_parameters[model_id] ?? {}), [key]: value }
-      }
-    }));
-  };
-
-  const add_param = (model_id, key, value) => change_param(model_id, key, value);
-
-  const remove_param = (model_id, key) => {
-    set_draft(current => {
-      const entry = { ...(current.model_parameters[model_id] ?? {}) };
-      delete entry[key];
-      return {
-        ...current,
-        model_parameters: { ...current.model_parameters, [model_id]: entry }
-      };
-    });
-  };
-
   const select_all = ids => {
     set_draft(current => ({ ...current, selected_model_ids: [...new Set([...current.selected_model_ids, ...ids])] }));
   };
 
   const clear_selection = () => update({ selected_model_ids: [] });
 
+  const no_models = state.models.length === 0;
+  const no_selection = draft.selected_model_ids.length === 0;
+  const no_prompt = !draft.prompt.trim();
+
   return (
     <div className="flex flex-col gap-6">
       <h1>模型测试</h1>
-      <SettingsCard
-        draft={draft}
-        errors={errors}
-        busy={state.busy}
-        has_key={state.has_key}
-        on_change={update}
-        on_clear_key={handle_clear_key}
-        on_fetch={handle_fetch}
-        on_save={handle_save}
-        on_start={handle_start}
-        on_cancel={handle_cancel}
-      />
-      <ModelCard
-        models={state.models}
-        models_status={state.models_status}
-        models_error={state.models_error}
-        selected_ids={draft.selected_model_ids}
-        parameters={draft.model_parameters}
-        param_errors={errors.params}
-        busy={state.busy}
-        on_toggle={toggle_model}
-        on_param_change={change_param}
-        on_add_param={add_param}
-        on_remove_param={remove_param}
-        on_select_all={select_all}
-        on_clear={clear_selection}
-        on_fetch={handle_fetch}
-      />
-      <PromptCard value={draft.prompt} on_change={value => update({ prompt: value })} />
-      <RunCard runs={state.runs} models={state.models} progress={state.progress} busy={state.busy} on_retry={handle_retry} />
+      <Stepper steps={STEPS} current={step} visited={visited} onChange={go} />
+      {step === 'connect' ? (
+        <ConnectStep
+          draft={draft}
+          errors={errors}
+          busy={state.busy}
+          has_key={state.has_key}
+          models_status={state.models_status}
+          models_error={state.models_error}
+          models_count={state.models.length}
+          on_change={update}
+          on_clear_key={handle_clear_key}
+          on_fetch={handle_fetch}
+          on_next={handle_next}
+          next_disabled={no_models || state.busy}
+          next_hint={no_models ? '请先获取模型' : ''}
+        />
+      ) : null}
+      {step === 'models' ? (
+        <ModelStep
+          models={state.models}
+          models_status={state.models_status}
+          models_error={state.models_error}
+          selected_ids={draft.selected_model_ids}
+          busy={state.busy}
+          on_toggle={toggle_model}
+          on_select_all={select_all}
+          on_clear={clear_selection}
+          on_fetch={handle_fetch}
+          on_back={go_back}
+          on_next={handle_next}
+          next_disabled={no_selection || state.busy}
+          next_hint={no_selection ? '请至少选择一个模型' : ''}
+        />
+      ) : null}
+      {step === 'params' ? (
+        <ParamsStep
+          value={draft.run_parameters}
+          onChange={next => { set_param_error(''); update({ run_parameters: next }); }}
+          concurrency={draft.concurrency}
+          on_concurrency_change={next => update({ concurrency: next })}
+          concurrency_error={concurrency_message(draft.concurrency)}
+          prompt={draft.prompt}
+          on_prompt_change={next => update({ prompt: next })}
+          error={param_error}
+          on_back={go_back}
+          on_start={handle_start}
+          start_disabled={no_prompt || state.busy}
+          start_hint={no_prompt ? '提示词为空，请先在运行参数中填写提示词' : ''}
+        />
+      ) : null}
+      {step === 'result' ? (
+        <ResultStep
+          runs={state.runs}
+          models={state.models}
+          progress={state.progress}
+          busy={state.busy}
+          on_retry={handle_retry}
+          on_cancel={handle_cancel}
+          on_back={go_back}
+          on_rerun={handle_rerun}
+          rerun_disabled={state.busy}
+        />
+      ) : null}
     </div>
   );
 }

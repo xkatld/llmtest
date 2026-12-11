@@ -1,9 +1,42 @@
-const LIMITS = [
-  ['context_window', '上下文窗口', ['context_window', 'context_length', 'max_context_length', 'max_model_len']],
-  ['max_output_tokens', '最大输出长度', ['max_output_tokens', 'max_completion_tokens', 'max_output_length', 'max_tokens']]
-];
+const LIMIT_ALIASES = {
+  context_window: ['context_window', 'context_length', 'max_context_length', 'max_model_len'],
+  max_output_tokens: ['max_output_tokens', 'max_completion_tokens', 'max_output_length', 'max_tokens']
+};
+
+const STRUCTURAL_PARAM_KEYS = ['model', 'messages', 'stream', 'reasoning_effort'];
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
+
+export const CONTEXT_WINDOW_OPTIONS = [
+  { label: '128K', value: 131072 },
+  { label: '256K', value: 262144 },
+  { label: '512K', value: 524288 },
+  { label: '1M', value: 1048576 }
+];
+
+export const MAX_OUTPUT_OPTIONS = [
+  { label: '16K', value: 16384 },
+  { label: '32K', value: 32768 },
+  { label: '64K', value: 65536 },
+  { label: '128K', value: 131072 }
+];
+
+export const REASONING_OPTIONS = [
+  { label: '关', value: 'off' },
+  { label: '低', value: 'low' },
+  { label: '中', value: 'medium' },
+  { label: '高', value: 'high' },
+  { label: '超高', value: 'xhigh' }
+];
+
+export const DEFAULT_RUN_PARAMETERS = {
+  context_window: 131072,
+  max_output_tokens: 16384,
+  reasoning_effort: 'off',
+  custom: {}
+};
+
+export const RESERVED_PARAM_KEYS = ['model', 'messages', 'stream', 'max_tokens', 'max_completion_tokens', 'reasoning_effort'];
 
 export function normalize_endpoint(value) {
   let url;
@@ -76,32 +109,39 @@ function positive_integer(value) {
   return Number.isSafeInteger(number) && number > 0 ? number : null;
 }
 
+function is_plain_object(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export function read_models(payload) {
   if (!Array.isArray(payload?.data)) throw new Error('接口未返回模型列表');
   const models = new Map();
   for (const item of payload.data) {
     if (typeof item?.id !== 'string' || !item.id.trim() || models.has(item.id)) continue;
     const model = { id: item.id, name: typeof item.name === 'string' ? item.name : item.id };
-    model.parameters = LIMITS.map(([key, label, aliases]) => {
+    for (const [key, aliases] of Object.entries(LIMIT_ALIASES)) {
       const fallback = key === 'max_output_tokens' ? positive_integer(item.top_provider?.max_completion_tokens) : null;
-      const value = aliases.map(alias => positive_integer(item[alias])).find(number => number !== null) ?? fallback;
-      model[key] = value;
-      return { key, label: value === null ? `${label} · 未知，可补填` : label, type: 'integer', default: value };
-    });
+      model[key] = aliases.map(alias => positive_integer(item[alias])).find(number => number !== null) ?? fallback;
+    }
     models.set(item.id, model);
   }
   return [...models.values()];
 }
 
 export function completion_body(model, settings) {
-  const { context_window = model.context_window, max_output_tokens = model.max_output_tokens, ...extra } =
-    Object.hasOwn(settings.model_parameters, model.id) ? settings.model_parameters[model.id] : {};
-  for (const value of [context_window, max_output_tokens]) {
-    if (value != null && positive_integer(value) === null) throw new Error('模型长度参数须为正整数');
+  const run = is_plain_object(settings?.run_parameters) ? settings.run_parameters : DEFAULT_RUN_PARAMETERS;
+  const custom = is_plain_object(run.custom) ? run.custom : {};
+  const max_output_tokens = positive_integer(run.max_output_tokens);
+  if (max_output_tokens === null) throw new Error('最大输出长度须为正整数');
+  const body = { model: model.id, messages: [{ role: 'user', content: settings?.prompt }], stream: false };
+  for (const [key, value] of Object.entries(custom)) {
+    if (!STRUCTURAL_PARAM_KEYS.includes(key)) body[key] = value;
   }
-  const body = { ...extra, model: model.id, messages: [{ role: 'user', content: settings.prompt }], stream: false };
-  if (max_output_tokens != null && !Object.hasOwn(extra, 'max_tokens') && !Object.hasOwn(extra, 'max_completion_tokens')) {
-    body.max_tokens = positive_integer(max_output_tokens);
+  if (!Object.hasOwn(custom, 'max_tokens') && !Object.hasOwn(custom, 'max_completion_tokens')) {
+    body.max_tokens = max_output_tokens;
+  }
+  if (typeof run.reasoning_effort === 'string' && run.reasoning_effort !== 'off') {
+    body.reasoning_effort = run.reasoning_effort;
   }
   return body;
 }

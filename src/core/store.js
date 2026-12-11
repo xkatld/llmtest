@@ -2,7 +2,8 @@ import {
   cancelled_error, completion_body, DEFAULT_TIMEOUT_MS, extract_html, is_cancelled, normalize_endpoint, read_models, request
 } from './provider.js';
 import {
-  drop_settings, MIN_MASK_KEY_LENGTH, read_settings, read_works, write_settings, write_works
+  clone_run_parameters, drop_settings, MIN_MASK_KEY_LENGTH, read_settings, read_works, validate_run_parameters,
+  write_settings, write_works
 } from './settings.js';
 
 export function work_title(work) {
@@ -68,6 +69,8 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
 
   function save_settings(next) {
     ensure_idle();
+    const run_parameters = next.run_parameters ?? settings.run_parameters;
+    if (validate_run_parameters(run_parameters) !== null) return false;
     const endpoint = normalize_endpoint(next.endpoint);
     if (endpoint !== settings.endpoint) {
       key = '';
@@ -84,7 +87,7 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
       concurrency: Number.isSafeInteger(next.concurrency) && next.concurrency > 0 ? next.concurrency : settings.concurrency,
       prompt: typeof next.prompt === 'string' ? next.prompt : settings.prompt,
       selected_model_ids: [...new Set((next.selected_model_ids ?? []).filter(id => typeof id === 'string'))],
-      model_parameters: next.model_parameters ?? settings.model_parameters,
+      run_parameters: clone_run_parameters(run_parameters),
       remember_key: next.remember_key === true
     };
     const saved = persist_settings();
@@ -157,11 +160,13 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
 
   async function start_test() {
     ensure_idle();
-    const { concurrency, prompt, selected_model_ids } = settings;
+    const { concurrency, prompt, selected_model_ids, run_parameters } = settings;
     const selected = selected_model_ids.map(id => models.find(model => model.id === id)).filter(Boolean);
     if (!selected.length || !Number.isSafeInteger(concurrency) || concurrency < 1 || !prompt?.trim()) {
       throw new Error('请获取并选择模型，填写正整数并发数和提示词');
     }
+    const parameter_error = validate_run_parameters(run_parameters);
+    if (parameter_error) throw new Error(parameter_error);
     const operation = begin_operation();
     const current_runs = selected.map(model => ({ model_id: model.id, status: 'queued' }));
     runs = current_runs;

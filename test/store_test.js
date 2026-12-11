@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { create_store, work_title } from '../src/core/store.js';
+import { DEFAULT_RUN_PARAMETERS } from '../src/core/settings.js';
 
 const SETTINGS_KEY = 'llmtest.settings.v1';
 const WORKS_KEY = 'llmtest.works.v1';
@@ -25,7 +26,7 @@ function base_settings(extra = {}) {
     concurrency: 1,
     prompt: '画一只猫',
     selected_model_ids: [],
-    model_parameters: {},
+    run_parameters: { ...DEFAULT_RUN_PARAMETERS, custom: {} },
     remember_key: false,
     ...extra
   };
@@ -51,18 +52,69 @@ test('设置持久化与版本回退', () => {
   const store = create_store({ fetcher: async () => { throw new Error('未触网'); }, storage });
   assert.equal(store.save_settings(base_settings({ concurrency: 3, selected_model_ids: ['m1', 'm1'], prompt: '提示词' })), true);
   const stored = JSON.parse(storage.getItem(SETTINGS_KEY));
-  assert.equal(stored.version, 1);
+  assert.equal(stored.version, 2);
   assert.deepEqual(stored.selected_model_ids, ['m1']);
   assert.equal('api_key' in stored, false);
+  assert.equal('model_parameters' in stored, false);
   const restored = create_store({ fetcher: async () => { throw new Error('未触网'); }, storage });
   assert.deepEqual(restored.get_state().settings, store.get_state().settings);
   const stale = create_storage({
-    [SETTINGS_KEY]: JSON.stringify({ version: 2, endpoint: 'https://old.example.com/v1', concurrency: 9, prompt: '旧' })
+    [SETTINGS_KEY]: JSON.stringify({ version: 3, endpoint: 'https://old.example.com/v1', concurrency: 9, prompt: '旧' })
   });
   const fallback = create_store({ fetcher: async () => { throw new Error('未触网'); }, storage: stale });
   assert.equal(fallback.get_state().settings.endpoint, 'https://api.openai.com/v1');
   assert.equal(fallback.get_state().settings.concurrency, 1);
   assert.equal(fallback.get_state().settings.prompt, '');
+});
+
+test('版本 1 存储迁移到运行参数', () => {
+  const storage = create_storage({
+    [SETTINGS_KEY]: JSON.stringify({
+      version: 1,
+      endpoint: 'https://example.com/v1',
+      concurrency: 2,
+      prompt: '旧提示词',
+      selected_model_ids: ['m1'],
+      model_parameters: { m1: { max_output_tokens: 512 } },
+      remember_key: true,
+      api_key: 'sk-1234567890'
+    })
+  });
+  const store = create_store({ fetcher: async () => { throw new Error('未触网'); }, storage });
+  const state = store.get_state();
+  assert.equal(state.settings.concurrency, 2);
+  assert.equal(state.settings.prompt, '旧提示词');
+  assert.deepEqual(state.settings.selected_model_ids, ['m1']);
+  assert.deepEqual(state.settings.run_parameters, DEFAULT_RUN_PARAMETERS);
+  assert.equal('model_parameters' in state.settings, false);
+  assert.equal(state.has_key, true);
+});
+
+test('运行参数非法时拒绝保存', () => {
+  const storage = create_storage();
+  const store = create_store({ fetcher: async () => { throw new Error('未触网'); }, storage });
+  const before = store.get_state().settings;
+  let published = 0;
+  const unsubscribe = store.subscribe(() => { published += 1; });
+  assert.equal(store.save_settings(base_settings({ run_parameters: { context_window: 1, max_output_tokens: 16384, reasoning_effort: 'off', custom: {} } })), false);
+  assert.equal(store.save_settings(base_settings({ run_parameters: { context_window: 131072, max_output_tokens: 16384, reasoning_effort: 'off', custom: { model: 1 } } })), false);
+  assert.equal(store.save_settings(base_settings({ run_parameters: { context_window: 131072, max_output_tokens: 16384, reasoning_effort: 'off', custom: { temperature: {} } } })), false);
+  unsubscribe();
+  assert.equal(published, 0);
+  assert.deepEqual(store.get_state().settings, before);
+  assert.equal(storage.getItem(SETTINGS_KEY), null);
+});
+
+test('运行参数保存后写入存储', () => {
+  const storage = create_storage();
+  const store = create_store({ fetcher: async () => { throw new Error('未触网'); }, storage });
+  const run_parameters = { context_window: 262144, max_output_tokens: 65536, reasoning_effort: 'xhigh', custom: { temperature: 0.3 } };
+  assert.equal(store.save_settings(base_settings({ run_parameters })), true);
+  assert.deepEqual(store.get_state().settings.run_parameters, run_parameters);
+  assert.deepEqual(JSON.parse(storage.getItem(SETTINGS_KEY)).run_parameters, run_parameters);
+  const restored = create_store({ fetcher: async () => { throw new Error('未触网'); }, storage });
+  assert.deepEqual(restored.get_state().settings.run_parameters, run_parameters);
+  assert.notEqual(restored.get_state().settings.run_parameters.custom, run_parameters.custom);
 });
 
 test('设置写入失败回报 false', () => {
@@ -311,6 +363,38 @@ test('启动条件校验', async () => {
   await assert.rejects(store.start_test(), /请获取并选择模型/);
   store.save_settings(base_settings({ prompt: '   ' }));
   await assert.rejects(store.start_test(), /请获取并选择模型/);
+});
+
+test('运行请求体使用共用运行参数', async () => {
+  let body = null;
+  const fetcher = model_fetcher((url, options) => {
+    body = JSON.parse(options.body);
+    return json_response({ choices: [{ message: { content: '<div>作品</div>' } }] });
+  });
+  const store = await ready_store(fetcher);
+  store.save_settings(base_settings({
+    selected_model_ids: ['m1'],
+    run_parameters: { context_window: 524288, max_output_tokens: 32768, reasoning_effort: 'high', custom: { temperature: 0.4 } }
+  }));
+  await store.start_test();
+  assert.equal(store.get_state().runs[0].status, 'success');
+  assert.deepEqual(body, {
+    model: 'm1',
+    messages: [{ role: 'user', content: '画一只猫' }],
+    stream: false,
+    temperature: 0.4,
+    max_tokens: 32768,
+    reasoning_effort: 'high'
+  });
+});
+
+test('运行参数非法时启动测试被拒绝', async () => {
+  const store = await ready_store(model_fetcher('<div>作品</div>'));
+  const state = store.get_state();
+  state.settings.run_parameters.reasoning_effort = 'none';
+  await assert.rejects(store.start_test(), /思考等级取值不合法/);
+  assert.equal(store.get_state().busy, false);
+  assert.deepEqual(store.get_state().runs, []);
 });
 
 test('关闭记住密钥且未填新密钥时清空内存密钥', () => {
