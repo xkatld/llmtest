@@ -19,6 +19,10 @@ function format_duration(duration_ms) {
   return typeof duration_ms === 'number' ? `${(duration_ms / 1000).toFixed(1)} 秒` : '—';
 }
 
+function format_received(count) {
+  return String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
 function IconAction({ label, disabled, on_click, children }) {
   return (
     <Tooltip>
@@ -38,6 +42,9 @@ function RunRow({ run, name, busy, on_retry, on_preview }) {
   const retryable = run.status === 'failed' || run.status === 'cancelled';
   const has_duration = typeof run.duration_ms === 'number';
   const duration = format_duration(run.duration_ms);
+  const received_text = run.status === 'running' && typeof run.received === 'number'
+    ? `已接收 ${format_received(run.received)} 字符`
+    : '';
 
   async function copy() {
     try {
@@ -57,6 +64,9 @@ function RunRow({ run, name, busy, on_retry, on_preview }) {
           {has_duration ? <span className="font-normal tabular-nums text-muted-foreground md:hidden"> · {duration}</span> : null}
         </span>
         <Badge variant={status.variant} className="shrink-0">{status.label}</Badge>
+        {received_text ? (
+          <span className="hidden shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground min-[380px]:block">{received_text}</span>
+        ) : null}
         <span className="hidden w-16 shrink-0 text-right text-sm tabular-nums text-muted-foreground md:block">
           {duration}
         </span>
@@ -78,7 +88,12 @@ function RunRow({ run, name, busy, on_retry, on_preview }) {
           ) : null}
         </div>
       </div>
-      {notice ? <p className="truncate text-xs leading-none text-muted-foreground md:whitespace-normal">{notice}</p> : null}
+      {notice || received_text ? (
+        <p className="truncate text-xs leading-none text-muted-foreground md:whitespace-normal">
+          {notice}
+          {received_text ? <span className="min-[380px]:hidden">{notice ? '；' : ''}{received_text}</span> : null}
+        </p>
+      ) : null}
     </div>
   );
 }

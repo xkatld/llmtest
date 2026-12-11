@@ -33,6 +33,7 @@ export const DEFAULT_RUN_PARAMETERS = {
   context_window: 131072,
   max_output_tokens: 16384,
   reasoning_effort: 'off',
+  stream: false,
   custom: {}
 };
 
@@ -71,7 +72,7 @@ export function is_cancelled(error) {
   return error?.cancelled === true;
 }
 
-export async function request(fetcher, endpoint, key, path, body, options = {}) {
+function open_request(fetcher, endpoint, key, path, body, options = {}) {
   const { signal, timeout_ms = DEFAULT_TIMEOUT_MS } = options ?? {};
   if (signal?.aborted) throw cancelled_error();
   const controller = new AbortController();
@@ -81,25 +82,115 @@ export async function request(fetcher, endpoint, key, path, body, options = {}) 
   const headers = { Accept: 'application/json' };
   if (key) headers.Authorization = `Bearer ${key}`;
   if (body) headers['Content-Type'] = 'application/json';
-  try {
-    let response;
-    try {
-      response = await fetcher(`${endpoint}/${path}`, {
-        headers, method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
-        credentials: 'omit', redirect: 'error', signal: controller.signal
-      });
-    } catch {
-      throw reason_error(controller.signal.reason) ?? new Error('接口连接失败，请检查地址、网络和跨域配置');
+  return {
+    controller,
+    send: () => fetcher(`${endpoint}/${path}`, {
+      headers, method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
+      credentials: 'omit', redirect: 'error', signal: controller.signal
+    }),
+    close() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', forward_abort);
     }
+  };
+}
+
+async function send_request(pending) {
+  try {
+    return await pending.send();
+  } catch {
+    throw reason_error(pending.controller.signal.reason) ?? new Error('接口连接失败，请检查地址、网络和跨域配置');
+  }
+}
+
+export async function request(fetcher, endpoint, key, path, body, options = {}) {
+  const pending = open_request(fetcher, endpoint, key, path, body, options);
+  try {
+    const response = await send_request(pending);
     if (!response.ok) throw new Error(`接口请求失败，HTTP ${response.status}`);
     try {
       return await response.json();
     } catch {
-      throw reason_error(controller.signal.reason) ?? new Error('接口未返回有效 JSON');
+      throw reason_error(pending.controller.signal.reason) ?? new Error('接口未返回有效 JSON');
     }
   } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', forward_abort);
+    pending.close();
+  }
+}
+
+export function stream_line_content(line) {
+  const text = typeof line === 'string' ? line.trim() : '';
+  if (!text.startsWith('data:')) return null;
+  const payload = text.slice(5).trim();
+  if (payload === '[DONE]') return { done: true, content: '' };
+  let parsed;
+  try { parsed = JSON.parse(payload); } catch { return null; }
+  const content = parsed?.choices?.[0]?.delta?.content;
+  const value = Array.isArray(content)
+    ? content.map(part => part?.text ?? '').join('')
+    : typeof content === 'string' ? content : '';
+  return { done: false, content: value };
+}
+
+async function read_lines(response, handle) {
+  const body = response?.body;
+  if (typeof body?.getReader !== 'function') {
+    const raw = typeof response?.text === 'function' ? await response.text() : '';
+    for (const line of raw.split('\n')) {
+      if (handle(line)) return;
+    }
+    return;
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let stopped = false;
+  while (!stopped) {
+    const chunk = await reader.read();
+    if (chunk.done) {
+      buffer += decoder.decode();
+      break;
+    }
+    buffer += decoder.decode(chunk.value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const line of lines) {
+      if (handle(line)) {
+        stopped = true;
+        break;
+      }
+    }
+  }
+  if (!stopped && buffer) handle(buffer);
+  if (stopped) {
+    try { await reader.cancel(); } catch { return; }
+  }
+}
+
+export async function request_stream(fetcher, endpoint, key, path, body, options = {}) {
+  const { on_progress } = options ?? {};
+  const pending = open_request(fetcher, endpoint, key, path, body, options);
+  try {
+    const response = await send_request(pending);
+    if (!response.ok) throw new Error(`接口请求失败，HTTP ${response.status}`);
+    let text = '';
+    const handle = line => {
+      const piece = stream_line_content(line);
+      if (!piece) return false;
+      if (piece.done) return true;
+      if (!piece.content) return false;
+      text += piece.content;
+      if (typeof on_progress === 'function') on_progress(text.length);
+      return false;
+    };
+    try {
+      await read_lines(response, handle);
+    } catch {
+      throw reason_error(pending.controller.signal.reason) ?? new Error('流式响应读取失败');
+    }
+    return { choices: [{ message: { content: text } }] };
+  } finally {
+    pending.close();
   }
 }
 
@@ -133,7 +224,7 @@ export function completion_body(model, settings) {
   const custom = is_plain_object(run.custom) ? run.custom : {};
   const max_output_tokens = positive_integer(run.max_output_tokens);
   if (max_output_tokens === null) throw new Error('最大输出长度须为正整数');
-  const body = { model: model.id, messages: [{ role: 'user', content: settings?.prompt }], stream: false };
+  const body = { model: model.id, messages: [{ role: 'user', content: settings?.prompt }], stream: run.stream === true };
   for (const [key, value] of Object.entries(custom)) {
     if (!STRUCTURAL_PARAM_KEYS.includes(key)) body[key] = value;
   }

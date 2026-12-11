@@ -1,11 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  completion_body, DEFAULT_RUN_PARAMETERS, extract_html, is_cancelled, normalize_endpoint, read_models, request
+  completion_body, DEFAULT_RUN_PARAMETERS, extract_html, is_cancelled, normalize_endpoint, read_models, request, request_stream,
+  stream_line_content
 } from '../src/core/provider.js';
 
 function json_response(payload, ok = true, status = 200) {
   return { ok, status, json: async () => payload };
+}
+
+function stream_response(chunks, ok = true, status = 200) {
+  const encoder = new TextEncoder();
+  let index = 0;
+  return {
+    ok,
+    status,
+    body: {
+      getReader() {
+        return {
+          read: async () => (index < chunks.length
+            ? { done: false, value: encoder.encode(chunks[index++]) }
+            : { done: true, value: undefined }),
+          cancel: async () => {}
+        };
+      }
+    }
+  };
+}
+
+function hanging_fetcher(url, options) {
+  return new Promise((resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+  });
 }
 
 function run_parameters(extra = {}) {
@@ -125,4 +151,79 @@ test('取消与超时', async () => {
   const aborted = new AbortController();
   aborted.abort();
   await assert.rejects(request(hanging, 'https://example.com/v1', '', 'models', null, { signal: aborted.signal }), error => is_cancelled(error));
+});
+
+test('流式开关写入请求体', () => {
+  const model = { id: 'm1' };
+  const off = completion_body(model, { prompt: '你好', run_parameters: run_parameters() });
+  assert.equal(off.stream, false);
+  const on = completion_body(model, { prompt: '你好', run_parameters: run_parameters({ stream: true }) });
+  assert.equal(on.stream, true);
+  const forced = completion_body(model, {
+    prompt: '你好',
+    run_parameters: run_parameters({ stream: true, custom: { stream: false } })
+  });
+  assert.equal(forced.stream, true);
+});
+
+test('流式行解析', () => {
+  assert.deepEqual(stream_line_content('data: {"choices":[{"delta":{"content":"甲"}}]}'), { done: false, content: '甲' });
+  assert.deepEqual(stream_line_content('data:{"choices":[{"delta":{"content":[{"text":"甲"},{"text":"乙"}]}}]}'), { done: false, content: '甲乙' });
+  assert.deepEqual(stream_line_content('data: {"choices":[{"delta":{}}]}'), { done: false, content: '' });
+  assert.deepEqual(stream_line_content('data: [DONE]'), { done: true, content: '' });
+  assert.equal(stream_line_content(': keep-alive'), null);
+  assert.equal(stream_line_content('event: message'), null);
+  assert.equal(stream_line_content('data: 不是 JSON'), null);
+  assert.equal(stream_line_content(''), null);
+  assert.equal(stream_line_content(undefined), null);
+});
+
+test('流式请求按行累计并回调字符数', async () => {
+  const progress = [];
+  const fetcher = async () => stream_response([
+    'data: {"choices":[{"delta":{"content":"<div>"}}]}\n',
+    ': keep-alive\n',
+    'data: 坏行\n',
+    'data: {"choices":[{"delta":{"content":[{"text":"一"},{"text":"二"}]}}]}\n',
+    'data: [DONE]\n',
+    'data: {"choices":[{"delta":{"content":"忽略"}}]}\n'
+  ]);
+  const payload = await request_stream(fetcher, 'https://example.com/v1', '', 'chat/completions', { stream: true }, {
+    on_progress: count => progress.push(count)
+  });
+  assert.deepEqual(payload, { choices: [{ message: { content: '<div>一二' } }] });
+  assert.deepEqual(progress, [5, 7]);
+  assert.equal(extract_html(payload), '<div>一二');
+});
+
+test('流式请求兼容文本响应与跨块分行', async () => {
+  const text_only = await request_stream(
+    async () => ({ ok: true, status: 200, text: async () => 'data: {"choices":[{"delta":{"content":"<p>甲</p>"}}]}\n\ndata: [DONE]\n' }),
+    'https://example.com/v1', '', 'chat/completions', { stream: true }
+  );
+  assert.deepEqual(text_only, { choices: [{ message: { content: '<p>甲</p>' } }] });
+  const split = await request_stream(
+    async () => stream_response(['data: {"choices":[{"delta":{"content":"<p>', '乙</p>"}}]}\ndata: [DONE]']),
+    'https://example.com/v1', '', 'chat/completions', { stream: true }
+  );
+  assert.deepEqual(split, { choices: [{ message: { content: '<p>乙</p>' } }] });
+});
+
+test('流式请求失败映射与超时', async () => {
+  await assert.rejects(
+    request_stream(async () => json_response({}, false, 500), 'https://example.com/v1', '', 'chat/completions', { stream: true }),
+    /HTTP 500/
+  );
+  await assert.rejects(
+    request_stream(async () => { throw new Error('断网'); }, 'https://example.com/v1', '', 'chat/completions', { stream: true }),
+    /接口连接失败/
+  );
+  await assert.rejects(
+    request_stream(hanging_fetcher, 'https://example.com/v1', '', 'chat/completions', { stream: true }, { timeout_ms: 5 }),
+    /接口请求超时/
+  );
+  const controller = new AbortController();
+  const cancelled = request_stream(hanging_fetcher, 'https://example.com/v1', '', 'chat/completions', { stream: true }, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(cancelled, error => is_cancelled(error));
 });

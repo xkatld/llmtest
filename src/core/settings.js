@@ -57,8 +57,14 @@ export function clone_run_parameters(value) {
     context_window: source.context_window,
     max_output_tokens: source.max_output_tokens,
     reasoning_effort: source.reasoning_effort,
+    stream: source.stream === true,
     custom: is_plain_object(source.custom) ? { ...source.custom } : {}
   };
+}
+
+export function with_stream(value) {
+  if (!is_plain_object(value) || Object.hasOwn(value, 'stream')) return value;
+  return { ...value, stream: false };
 }
 
 export function validate_run_parameters(next) {
@@ -69,6 +75,7 @@ export function validate_run_parameters(next) {
   if (output_error) return output_error;
   const reasoning_error = option_error(next.reasoning_effort, REASONING_OPTIONS, '思考等级取值不合法');
   if (reasoning_error) return reasoning_error;
+  if (typeof next.stream !== 'boolean') return '流式输出取值不合法';
   if (!is_plain_object(next.custom)) return '自定义参数必须是对象';
   const seen = new Set();
   for (const [key, value] of Object.entries(next.custom)) {
@@ -101,7 +108,7 @@ export function read_settings(storage) {
   if (Array.isArray(stored?.selected_model_ids)) {
     settings.selected_model_ids = [...new Set(stored.selected_model_ids.filter(id => typeof id === 'string'))];
   }
-  if (validate_run_parameters(stored?.run_parameters) === null) {
+  if (validate_run_parameters(with_stream(stored?.run_parameters)) === null) {
     settings.run_parameters = clone_run_parameters(stored.run_parameters);
   }
   settings.remember_key = stored?.remember_key === true;
@@ -116,7 +123,7 @@ export function write_settings(storage, settings, key) {
     concurrency: settings.concurrency,
     prompt: settings.prompt,
     selected_model_ids: settings.selected_model_ids,
-    run_parameters: validate_run_parameters(settings.run_parameters) === null
+    run_parameters: validate_run_parameters(with_stream(settings.run_parameters)) === null
       ? clone_run_parameters(settings.run_parameters)
       : clone_run_parameters(DEFAULT_RUN_PARAMETERS),
     remember_key: settings.remember_key

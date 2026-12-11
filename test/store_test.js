@@ -20,6 +20,25 @@ function json_response(payload, ok = true, status = 200) {
   return { ok, status, json: async () => payload };
 }
 
+function stream_response(chunks) {
+  const encoder = new TextEncoder();
+  let index = 0;
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      getReader() {
+        return {
+          read: async () => (index < chunks.length
+            ? { done: false, value: encoder.encode(chunks[index++]) }
+            : { done: true, value: undefined }),
+          cancel: async () => {}
+        };
+      }
+    }
+  };
+}
+
 function base_settings(extra = {}) {
   return {
     endpoint: 'https://example.com/v1',
@@ -108,7 +127,7 @@ test('运行参数非法时拒绝保存', () => {
 test('运行参数保存后写入存储', () => {
   const storage = create_storage();
   const store = create_store({ fetcher: async () => { throw new Error('未触网'); }, storage });
-  const run_parameters = { context_window: 262144, max_output_tokens: 65536, reasoning_effort: 'xhigh', custom: { temperature: 0.3 } };
+  const run_parameters = { context_window: 262144, max_output_tokens: 65536, reasoning_effort: 'xhigh', stream: true, custom: { temperature: 0.3 } };
   assert.equal(store.save_settings(base_settings({ run_parameters })), true);
   assert.deepEqual(store.get_state().settings.run_parameters, run_parameters);
   assert.deepEqual(JSON.parse(storage.getItem(SETTINGS_KEY)).run_parameters, run_parameters);
@@ -374,7 +393,7 @@ test('运行请求体使用共用运行参数', async () => {
   const store = await ready_store(fetcher);
   store.save_settings(base_settings({
     selected_model_ids: ['m1'],
-    run_parameters: { context_window: 524288, max_output_tokens: 32768, reasoning_effort: 'high', custom: { temperature: 0.4 } }
+    run_parameters: { context_window: 524288, max_output_tokens: 32768, reasoning_effort: 'high', stream: false, custom: { temperature: 0.4 } }
   }));
   await store.start_test();
   assert.equal(store.get_state().runs[0].status, 'success');
@@ -413,4 +432,71 @@ test('关闭记住密钥且未填新密钥时清空内存密钥', () => {
   store.save_settings(base_settings({ api_key: 'sk-0987654321', remember_key: true }));
   assert.equal(store.get_state().has_key, true);
   assert.equal(JSON.parse(storage.getItem(SETTINGS_KEY)).api_key, 'sk-0987654321');
+});
+
+test('流式运行累计接收字符并归档', async () => {
+  let body = null;
+  const fetcher = model_fetcher((url, options) => {
+    body = JSON.parse(options.body);
+    return stream_response([
+      'data: {"choices":[{"delta":{"content":"<div>"}}]}\n',
+      ': keep-alive\n',
+      'data: {"choices":[{"delta":{"content":"流式"}}]}}\n',
+      'data: 坏行\n',
+      'data: {"choices":[{"delta":{"content":"</div>"}}]}\n',
+      'data: [DONE]\n'
+    ]);
+  });
+  const store = await ready_store(fetcher);
+  store.save_settings(base_settings({
+    selected_model_ids: ['m1'],
+    run_parameters: { ...DEFAULT_RUN_PARAMETERS, stream: true, custom: {} }
+  }));
+  await store.start_test();
+  const state = store.get_state();
+  assert.equal(body.stream, true);
+  assert.equal(state.runs[0].status, 'success');
+  assert.equal(state.runs[0].received, 13);
+  assert.equal(state.runs[0].html, '<div>流式</div>');
+  assert.equal(state.works[0].html, '<div>流式</div>');
+});
+
+test('非流式请求不更新接收字符数', async () => {
+  const store = await ready_store(model_fetcher('<div>作品</div>'));
+  store.save_settings(base_settings({ selected_model_ids: ['m1'] }));
+  await store.start_test();
+  assert.equal(store.get_state().runs[0].received, 0);
+});
+
+test('运行结束后清空已选模型并记录上一批', async () => {
+  const storage = create_storage();
+  const store = await ready_store(model_fetcher('<div>作品</div>'), storage);
+  store.save_settings(base_settings({ selected_model_ids: ['m1', 'm2'] }));
+  await store.start_test();
+  const state = store.get_state();
+  assert.deepEqual(state.settings.selected_model_ids, []);
+  assert.deepEqual(JSON.parse(storage.getItem(SETTINGS_KEY)).selected_model_ids, []);
+  assert.deepEqual(state.last_run_model_ids, ['m1', 'm2']);
+  await assert.rejects(store.start_test(), /请获取并选择模型/);
+  await store.start_test(state.last_run_model_ids);
+  const again = store.get_state();
+  assert.deepEqual(again.runs.map(run => run.model_id), ['m1', 'm2']);
+  assert.deepEqual(again.last_run_model_ids, ['m1', 'm2']);
+  assert.deepEqual(again.settings.selected_model_ids, []);
+});
+
+test('清空选择落盘失败不阻塞运行结果', async () => {
+  const map = new Map();
+  const storage = {
+    getItem: key => (map.has(key) ? map.get(key) : null),
+    setItem: () => { throw new Error('配额已满'); },
+    removeItem: key => { map.delete(key); }
+  };
+  const store = await ready_store(model_fetcher('<div>作品</div>'), storage);
+  store.save_settings(base_settings({ selected_model_ids: ['m1'] }));
+  await store.start_test();
+  const state = store.get_state();
+  assert.equal(state.runs[0].status, 'success');
+  assert.deepEqual(state.settings.selected_model_ids, []);
+  assert.deepEqual(state.last_run_model_ids, ['m1']);
 });

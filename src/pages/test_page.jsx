@@ -168,12 +168,23 @@ function TestPage() {
     set_param_error('');
     if (!apply_save()) return;
     go('result');
-    try { await start_test(); } catch (error) { toast.error(error.message); }
+    try {
+      await start_test();
+      update({ selected_model_ids: [] });
+    } catch (error) { toast.error(error.message); }
   };
 
   const handle_rerun = async () => {
     if (!apply_save()) return;
-    try { await start_test(); } catch (error) { toast.error(error.message); }
+    const ids = state.last_run_model_ids ?? [];
+    if (!ids.length) {
+      toast.error('没有可重新运行的模型清单');
+      return;
+    }
+    try {
+      await start_test(ids);
+      update({ selected_model_ids: [] });
+    } catch (error) { toast.error(error.message); }
   };
 
   const handle_retry = async model_id => {

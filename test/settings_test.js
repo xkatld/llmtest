@@ -35,7 +35,7 @@ test('默认设置与常量', () => {
   assert.equal(MIN_MASK_KEY_LENGTH, 8);
   assert.equal('model_parameters' in DEFAULT_SETTINGS, false);
   assert.deepEqual(DEFAULT_SETTINGS.run_parameters, {
-    context_window: 131072, max_output_tokens: 16384, reasoning_effort: 'off', custom: {}
+    context_window: 131072, max_output_tokens: 16384, reasoning_effort: 'off', stream: false, custom: {}
   });
   assert.deepEqual(read_settings(create_storage()).settings, DEFAULT_SETTINGS);
   assert.equal(read_settings(create_storage()).key, '');
@@ -63,7 +63,7 @@ test('选项常量', () => {
   ]);
   assert.deepEqual(RESERVED_PARAM_KEYS, ['model', 'messages', 'stream', 'max_tokens', 'max_completion_tokens', 'reasoning_effort']);
   assert.deepEqual(DEFAULT_RUN_PARAMETERS, {
-    context_window: 131072, max_output_tokens: 16384, reasoning_effort: 'off', custom: {}
+    context_window: 131072, max_output_tokens: 16384, reasoning_effort: 'off', stream: false, custom: {}
   });
 });
 
@@ -82,8 +82,45 @@ test('运行参数校验选项合法性', () => {
   assert.equal(validate_run_parameters(run_parameters({ max_output_tokens: 0 })), '最大输出长度取值不合法');
   assert.equal(validate_run_parameters(run_parameters({ reasoning_effort: 'none' })), '思考等级取值不合法');
   assert.equal(validate_run_parameters(run_parameters({ reasoning_effort: undefined })), '思考等级取值不合法');
+  assert.equal(validate_run_parameters(run_parameters({ stream: true })), null);
+  assert.equal(validate_run_parameters(run_parameters({ stream: false })), null);
+  assert.equal(validate_run_parameters(run_parameters({ stream: 'true' })), '流式输出取值不合法');
+  assert.equal(validate_run_parameters(run_parameters({ stream: 1 })), '流式输出取值不合法');
+  assert.equal(validate_run_parameters(run_parameters({ stream: undefined })), '流式输出取值不合法');
   assert.equal(validate_run_parameters(undefined), '运行参数格式无效');
   assert.equal(validate_run_parameters([]), '运行参数格式无效');
+});
+
+test('旧设置缺少流式字段时按关处理', () => {
+  const storage = create_storage({
+    [SETTINGS_KEY]: JSON.stringify({
+      version: 2,
+      endpoint: 'https://example.com/v1',
+      concurrency: 2,
+      prompt: '旧提示词',
+      selected_model_ids: ['a'],
+      run_parameters: { context_window: 262144, max_output_tokens: 32768, reasoning_effort: 'high', custom: { temperature: 0.5 } },
+      remember_key: false
+    })
+  });
+  const { settings } = read_settings(storage);
+  assert.deepEqual(settings.run_parameters, {
+    context_window: 262144, max_output_tokens: 32768, reasoning_effort: 'high', stream: false, custom: { temperature: 0.5 }
+  });
+});
+
+test('流式字段非法时回退默认运行参数', () => {
+  const storage = create_storage({
+    [SETTINGS_KEY]: JSON.stringify({
+      version: 2,
+      endpoint: 'https://example.com/v1',
+      concurrency: 2,
+      prompt: '旧提示词',
+      run_parameters: { context_window: 262144, max_output_tokens: 32768, reasoning_effort: 'high', stream: 'yes', custom: {} },
+      remember_key: false
+    })
+  });
+  assert.deepEqual(read_settings(storage).settings.run_parameters, DEFAULT_RUN_PARAMETERS);
 });
 
 test('自定义参数键与类型校验', () => {

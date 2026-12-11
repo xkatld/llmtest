@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { StepActions, StepCard } from '@/components/test/step_card';
 import {
@@ -92,7 +93,8 @@ function ParamsStep({
   const base = {
     context_window: value?.context_window ?? DEFAULT_RUN_PARAMETERS.context_window,
     max_output_tokens: value?.max_output_tokens ?? DEFAULT_RUN_PARAMETERS.max_output_tokens,
-    reasoning_effort: value?.reasoning_effort ?? DEFAULT_RUN_PARAMETERS.reasoning_effort
+    reasoning_effort: value?.reasoning_effort ?? DEFAULT_RUN_PARAMETERS.reasoning_effort,
+    stream: value?.stream === true
   };
 
   const emit = next_rows => {
@@ -167,6 +169,17 @@ function ParamsStep({
             onChange={event => on_concurrency_change(event.target.value)}
           />
           <FieldError message={concurrency_error} />
+        </div>
+        <div className="flex flex-col gap-2">
+          <div className="flex h-9 items-center gap-2">
+            <Switch
+              id="param-stream"
+              checked={base.stream}
+              onCheckedChange={next => change_field('stream', next === true)}
+            />
+            <Label htmlFor="param-stream">流式输出</Label>
+          </div>
+          <p className="text-xs leading-none text-muted-foreground">边生成边接收，接口需支持流式</p>
         </div>
         <div className="flex flex-col gap-2 md:col-span-2">
           <Label>自定义参数</Label>

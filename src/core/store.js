@@ -1,5 +1,6 @@
 import {
-  cancelled_error, completion_body, DEFAULT_TIMEOUT_MS, extract_html, is_cancelled, normalize_endpoint, read_models, request
+  cancelled_error, completion_body, DEFAULT_TIMEOUT_MS, extract_html, is_cancelled, normalize_endpoint, read_models, request,
+  request_stream
 } from './provider.js';
 import {
   clone_run_parameters, drop_settings, MIN_MASK_KEY_LENGTH, read_settings, read_works, validate_run_parameters,
@@ -10,6 +11,8 @@ export function work_title(work) {
   const title = typeof work?.title === 'string' ? work.title.trim() : '';
   return title || work?.model_id || '作品';
 }
+
+const PROGRESS_INTERVAL_MS = 200;
 
 function create_id() {
   const values = globalThis.crypto.getRandomValues(new Uint32Array(4));
@@ -28,6 +31,7 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
   let busy = false;
   let operation_id = 0;
   let active_controller = null;
+  let last_run_model_ids = [];
   const listeners = new Set();
 
   function publish() {
@@ -133,6 +137,17 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
     }
   }
 
+  function progress_reporter(run) {
+    let last = Number.NEGATIVE_INFINITY;
+    return count => {
+      run.received = count;
+      const now = performance.now();
+      if (now - last < PROGRESS_INTERVAL_MS) return;
+      last = now;
+      publish();
+    };
+  }
+
   async function run_model(model, run, operation) {
     const started_at = performance.now();
     const key_snapshot = key;
@@ -140,7 +155,11 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
     publish();
     try {
       const body = completion_body(model, settings);
-      const html = extract_html(await request(fetcher, settings.endpoint, key_snapshot, 'chat/completions', body, { signal: operation.signal, timeout_ms }));
+      const options = { signal: operation.signal, timeout_ms };
+      const payload = body.stream === true
+        ? await request_stream(fetcher, settings.endpoint, key_snapshot, 'chat/completions', body, { ...options, on_progress: progress_reporter(run) })
+        : await request(fetcher, settings.endpoint, key_snapshot, 'chat/completions', body, options);
+      const html = extract_html(payload);
       if (key_snapshot && key_snapshot.length >= MIN_MASK_KEY_LENGTH) {
         run.html = html.replaceAll(key_snapshot, '[已隐藏]');
       } else {
@@ -158,17 +177,19 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
     }
   }
 
-  async function start_test() {
+  async function start_test(model_ids) {
     ensure_idle();
     const { concurrency, prompt, selected_model_ids, run_parameters } = settings;
-    const selected = selected_model_ids.map(id => models.find(model => model.id === id)).filter(Boolean);
+    const requested = Array.isArray(model_ids) ? model_ids : selected_model_ids;
+    const ids = [...new Set(requested.filter(id => typeof id === 'string'))];
+    const selected = ids.map(id => models.find(model => model.id === id)).filter(Boolean);
     if (!selected.length || !Number.isSafeInteger(concurrency) || concurrency < 1 || !prompt?.trim()) {
       throw new Error('请获取并选择模型，填写正整数并发数和提示词');
     }
     const parameter_error = validate_run_parameters(run_parameters);
     if (parameter_error) throw new Error(parameter_error);
     const operation = begin_operation();
-    const current_runs = selected.map(model => ({ model_id: model.id, status: 'queued' }));
+    const current_runs = selected.map(model => ({ model_id: model.id, status: 'queued', received: 0 }));
     runs = current_runs;
     let cursor = 0;
     async function worker() {
@@ -187,6 +208,9 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
           run.error = '已取消';
         }
       }
+      last_run_model_ids = selected.map(model => model.id);
+      settings = { ...settings, selected_model_ids: [] };
+      persist_settings();
       end_operation(operation.id);
     }
   }
@@ -202,6 +226,7 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
     run.error = '';
     run.notice = '';
     run.html = '';
+    run.received = 0;
     publish();
     try {
       await run_model(model, run, operation);
@@ -259,6 +284,7 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
   return {
     get_state: () => ({
       settings, models, runs, works, busy, models_status, models_error,
+      last_run_model_ids: [...last_run_model_ids],
       has_key: Boolean(key), progress: read_progress()
     }),
     subscribe(listener) {
