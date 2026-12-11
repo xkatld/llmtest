@@ -1,0 +1,28 @@
+@import "tailwindcss" source(none);
+@source "./*.js";
+
+.ui-shell {
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  background-image: radial-gradient(ellipse at top, white, transparent 65%);
+}
+.ui-tab {
+  @apply cursor-pointer rounded-xl px-5 py-2 text-sm font-medium text-slate-600;
+}
+.ui-tab[aria-pressed="true"] {
+  @apply bg-white text-sky-800 shadow-sm;
+}
+.ui-control {
+  @apply block w-full rounded-xl bg-slate-50 px-3 py-2 text-slate-900 ring-1 ring-slate-200 placeholder:text-slate-500;
+}
+.ui-primary, .ui-secondary {
+  @apply cursor-pointer rounded-xl px-4 py-2 text-sm font-semibold disabled:cursor-wait disabled:opacity-50;
+}
+.ui-primary {
+  @apply bg-sky-700 text-white hover:bg-sky-800;
+}
+.ui-secondary {
+  @apply bg-sky-100 text-sky-900 hover:bg-sky-200;
+}
+.ui-shell :is(button, input, textarea, select):focus-visible {
+  @apply outline-2 outline-offset-2 outline-sky-600;
+}
