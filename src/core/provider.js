@@ -5,7 +5,8 @@ const LIMIT_ALIASES = {
 
 const STRUCTURAL_PARAM_KEYS = ['model', 'messages', 'stream', 'reasoning_effort'];
 
-export const DEFAULT_TIMEOUT_MS = 120_000;
+export const DEFAULT_TIMEOUT_MS = 300_000;
+export const STREAM_IDLE_TIMEOUT_MS = 60_000;
 
 export const CONTEXT_WINDOW_OPTIONS = [
   { label: '128K', value: 131072 },
@@ -62,8 +63,17 @@ function timeout_error() {
   return error;
 }
 
+function idle_error() {
+  const error = new Error('流式响应中断，已 60 秒无数据');
+  error.name = 'TimeoutError';
+  error.timeout = true;
+  error.idle = true;
+  return error;
+}
+
 function reason_error(reason) {
   if (reason?.cancelled) return cancelled_error();
+  if (reason?.idle) return idle_error();
   if (reason?.timeout) return timeout_error();
   return null;
 }
@@ -73,10 +83,12 @@ export function is_cancelled(error) {
 }
 
 function open_request(fetcher, endpoint, key, path, body, options = {}) {
-  const { signal, timeout_ms = DEFAULT_TIMEOUT_MS } = options ?? {};
+  const { signal, timeout_ms = DEFAULT_TIMEOUT_MS, idle_timeout_ms = null } = options ?? {};
   if (signal?.aborted) throw cancelled_error();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(timeout_error()), timeout_ms);
+  const limit = idle_timeout_ms ?? timeout_ms;
+  const fail = idle_timeout_ms ? idle_error : timeout_error;
+  let timer = setTimeout(() => controller.abort(fail()), limit);
   const forward_abort = () => controller.abort(cancelled_error());
   signal?.addEventListener('abort', forward_abort, { once: true });
   const headers = { Accept: 'application/json' };
@@ -84,6 +96,11 @@ function open_request(fetcher, endpoint, key, path, body, options = {}) {
   if (body) headers['Content-Type'] = 'application/json';
   return {
     controller,
+    touch() {
+      if (!idle_timeout_ms || controller.signal.aborted) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(fail()), idle_timeout_ms);
+    },
     send: () => fetcher(`${endpoint}/${path}`, {
       headers, method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
       credentials: 'omit', redirect: 'error', signal: controller.signal
@@ -132,10 +149,11 @@ export function stream_line_content(line) {
   return { done: false, content: value };
 }
 
-async function read_lines(response, handle) {
+async function read_lines(response, handle, on_data) {
   const body = response?.body;
   if (typeof body?.getReader !== 'function') {
     const raw = typeof response?.text === 'function' ? await response.text() : '';
+    on_data?.();
     for (const line of raw.split('\n')) {
       if (handle(line)) return;
     }
@@ -147,6 +165,7 @@ async function read_lines(response, handle) {
   let stopped = false;
   while (!stopped) {
     const chunk = await reader.read();
+    on_data?.();
     if (chunk.done) {
       buffer += decoder.decode();
       break;
@@ -169,7 +188,8 @@ async function read_lines(response, handle) {
 
 export async function request_stream(fetcher, endpoint, key, path, body, options = {}) {
   const { on_progress } = options ?? {};
-  const pending = open_request(fetcher, endpoint, key, path, body, options);
+  const idle_timeout_ms = options?.idle_timeout_ms ?? STREAM_IDLE_TIMEOUT_MS;
+  const pending = open_request(fetcher, endpoint, key, path, body, { ...options, idle_timeout_ms });
   try {
     const response = await send_request(pending);
     if (!response.ok) throw new Error(`接口请求失败，HTTP ${response.status}`);
@@ -184,7 +204,7 @@ export async function request_stream(fetcher, endpoint, key, path, body, options
       return false;
     };
     try {
-      await read_lines(response, handle);
+      await read_lines(response, handle, () => pending.touch());
     } catch {
       throw reason_error(pending.controller.signal.reason) ?? new Error('流式响应读取失败');
     }

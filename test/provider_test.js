@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  completion_body, DEFAULT_RUN_PARAMETERS, extract_html, is_cancelled, normalize_endpoint, read_models, request, request_stream,
-  stream_line_content
+  completion_body, DEFAULT_RUN_PARAMETERS, DEFAULT_TIMEOUT_MS, extract_html, is_cancelled, normalize_endpoint, read_models, request, request_stream,
+  STREAM_IDLE_TIMEOUT_MS, stream_line_content
 } from '../src/core/provider.js';
 
 function json_response(payload, ok = true, status = 200) {
@@ -32,6 +32,38 @@ function hanging_fetcher(url, options) {
   return new Promise((resolve, reject) => {
     options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
   });
+}
+
+function paced_stream_fetcher(chunks, gap_ms, hang_after = false) {
+  const encoder = new TextEncoder();
+  return (url, options) => {
+    let index = 0;
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        getReader() {
+          return {
+            read: () => new Promise((resolve, reject) => {
+              if (hang_after && index >= chunks.length) {
+                options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+                return;
+              }
+              const timer = setTimeout(() => {
+                if (index >= chunks.length) resolve({ done: true, value: undefined });
+                else resolve({ done: false, value: encoder.encode(chunks[index++]) });
+              }, gap_ms);
+              options.signal.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(options.signal.reason);
+              }, { once: true });
+            }),
+            cancel: async () => {}
+          };
+        }
+      }
+    };
+  };
 }
 
 function run_parameters(extra = {}) {
@@ -139,6 +171,11 @@ test('请求成功与失败映射', async () => {
   await assert.rejects(request(async () => { throw new Error('断网'); }, 'https://example.com/v1', '', 'models', null), /接口连接失败/);
 });
 
+test('超时常量', () => {
+  assert.equal(DEFAULT_TIMEOUT_MS, 300_000);
+  assert.equal(STREAM_IDLE_TIMEOUT_MS, 60_000);
+});
+
 test('取消与超时', async () => {
   const controller = new AbortController();
   const hanging = (url, options) => new Promise((resolve, reject) => {
@@ -209,7 +246,7 @@ test('流式请求兼容文本响应与跨块分行', async () => {
   assert.deepEqual(split, { choices: [{ message: { content: '<p>乙</p>' } }] });
 });
 
-test('流式请求失败映射与超时', async () => {
+test('流式请求失败映射与空闲超时', async () => {
   await assert.rejects(
     request_stream(async () => json_response({}, false, 500), 'https://example.com/v1', '', 'chat/completions', { stream: true }),
     /HTTP 500/
@@ -219,11 +256,39 @@ test('流式请求失败映射与超时', async () => {
     /接口连接失败/
   );
   await assert.rejects(
-    request_stream(hanging_fetcher, 'https://example.com/v1', '', 'chat/completions', { stream: true }, { timeout_ms: 5 }),
-    /接口请求超时/
+    request_stream(hanging_fetcher, 'https://example.com/v1', '', 'chat/completions', { stream: true }, { idle_timeout_ms: 5 }),
+    error => error.message === '流式响应中断，已 60 秒无数据' && error.idle === true && is_cancelled(error) === false
+  );
+  await assert.rejects(
+    request_stream(
+      paced_stream_fetcher(['data: {"choices":[{"delta":{"content":"甲"}}]}\n'], 5, true),
+      'https://example.com/v1', '', 'chat/completions', { stream: true }, { idle_timeout_ms: 20 }
+    ),
+    /流式响应中断，已 60 秒无数据/
   );
   const controller = new AbortController();
   const cancelled = request_stream(hanging_fetcher, 'https://example.com/v1', '', 'chat/completions', { stream: true }, { signal: controller.signal });
   controller.abort();
   await assert.rejects(cancelled, error => is_cancelled(error));
+});
+
+test('流式空闲超时按收到数据续期且不受总时长限制', async () => {
+  const chunks = [
+    'data: {"choices":[{"delta":{"content":"<div>"}}]}\n',
+    'data: {"choices":[{"delta":{"content":"甲"}}]}\n',
+    'data: {"choices":[{"delta":{"content":"</div>"}}]}\n',
+    'data: [DONE]\n'
+  ];
+  const payload = await request_stream(
+    paced_stream_fetcher(chunks, 15),
+    'https://example.com/v1', '', 'chat/completions', { stream: true },
+    { idle_timeout_ms: 40, timeout_ms: 20 }
+  );
+  assert.deepEqual(payload, { choices: [{ message: { content: '<div>甲</div>' } }] });
+  const with_keep_alive = await request_stream(
+    paced_stream_fetcher([': keep-alive\n', 'data: {"choices":[{"delta":{"content":"乙"}}]}\n', 'data: [DONE]\n'], 15),
+    'https://example.com/v1', '', 'chat/completions', { stream: true },
+    { idle_timeout_ms: 40, timeout_ms: 20 }
+  );
+  assert.deepEqual(with_keep_alive, { choices: [{ message: { content: '乙' } }] });
 });

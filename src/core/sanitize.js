@@ -41,7 +41,9 @@ const HEAD_OPEN = /<head\b[^>]*>/i;
 const DOCTYPE = /^\s*<!doctype\b[^>]*>/i;
 
 export const PREVIEW_CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'";
-export const PREVIEW_ANIMATED_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+export const PREVIEW_ANIMATED_CSP = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+const STORAGE_SHIM_SOURCE = "(function(){function make_storage(){var data={};function keys(){return Object.keys(data);}var target={getItem:function(key){var name=String(key);return Object.prototype.hasOwnProperty.call(data,name)?data[name]:null;},setItem:function(key,value){data[String(key)]=String(value);},removeItem:function(key){delete data[String(key)];},clear:function(){for(var name in data){delete data[name];}},key:function(index){var list=keys();var position=Number(index);return Number.isInteger(position)&&position>=0&&position<list.length?list[position]:null;},get length(){return keys().length;}};return new Proxy(target,{get:function(store,prop){if(typeof prop==='symbol'||prop in store)return store[prop];return Object.prototype.hasOwnProperty.call(data,prop)?data[prop]:undefined;},set:function(store,prop,value){if(typeof prop==='symbol'||prop in store)return true;data[String(prop)]=String(value);return true;},has:function(store,prop){return typeof prop==='symbol'?prop in store:prop in store||Object.prototype.hasOwnProperty.call(data,prop);},deleteProperty:function(store,prop){delete data[prop];return true;},ownKeys:function(){return keys();},getOwnPropertyDescriptor:function(store,prop){if(typeof prop!=='symbol'&&Object.prototype.hasOwnProperty.call(data,prop))return {value:data[prop],writable:true,enumerable:true,configurable:true};return undefined;}});}function guard(name){var native;try{native=window[name];}catch(error){var shim=make_storage();try{Object.defineProperty(window,name,{value:shim,configurable:true,writable:true});}catch(define_error){try{window[name]=shim;}catch(assign_error){}}}}guard('localStorage');guard('sessionStorage');})();";
+export const STORAGE_SHIM = `<script>${STORAGE_SHIM_SOURCE}</script>`;
 
 function strip_comments(value) {
   const text = String(value ?? '');
@@ -503,7 +505,7 @@ export function has_script(html) {
 
 function animated_document(html) {
   const source = String(html ?? '').replace(META_REFRESH, '').replace(BASE_TAG, '');
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}">`;
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}">${STORAGE_SHIM}`;
   const head = HEAD_OPEN.exec(source);
   if (head) {
     const at = head.index + head[0].length;

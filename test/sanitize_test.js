@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PREVIEW_ANIMATED_CSP, PREVIEW_CSP, has_script, preview_document, sanitize_html } from '../src/core/sanitize.js';
+import { PREVIEW_ANIMATED_CSP, PREVIEW_CSP, STORAGE_SHIM, has_script, preview_document, sanitize_html } from '../src/core/sanitize.js';
 
 test('拦截脚本与事件属性', () => {
   const html = sanitize_html('<div onclick="alert(1)" class="卡片"><script>alert(2)</script><p onmouseover=x>文本</p><img src=x onerror=alert(3)><a href="javascript:alert(4)">链接</a></div>');
@@ -282,7 +282,30 @@ test('脚本检测', () => {
 });
 
 test('动画 CSP 常量', () => {
-  assert.equal(PREVIEW_ANIMATED_CSP, "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+  assert.equal(PREVIEW_ANIMATED_CSP, "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+  assert.equal(PREVIEW_ANIMATED_CSP.includes("script-src 'unsafe-inline' https:"), true);
+  assert.equal(PREVIEW_ANIMATED_CSP.includes("style-src 'unsafe-inline' https:"), true);
+  assert.equal(PREVIEW_ANIMATED_CSP.includes('font-src data: https:'), true);
+  assert.equal(PREVIEW_ANIMATED_CSP.includes('img-src data: blob: https:'), true);
+  assert.equal(PREVIEW_ANIMATED_CSP.includes("connect-src 'none'"), true);
+  assert.equal(PREVIEW_ANIMATED_CSP.includes("object-src 'none'"), true);
+  assert.equal(PREVIEW_ANIMATED_CSP.includes("frame-src 'none'"), true);
+  assert.equal(PREVIEW_ANIMATED_CSP.includes("base-uri 'none'"), true);
+  assert.equal(PREVIEW_ANIMATED_CSP.includes("form-action 'none'"), true);
+  assert.equal(PREVIEW_ANIMATED_CSP.includes("default-src 'none'"), true);
+});
+
+test('存储替身前置脚本内容', () => {
+  assert.equal(STORAGE_SHIM.startsWith('<script>'), true);
+  assert.equal(STORAGE_SHIM.endsWith('</script>'), true);
+  for (const name of ['getItem', 'setItem', 'removeItem', 'clear', 'key', 'length']) {
+    assert.equal(STORAGE_SHIM.includes(name), true);
+  }
+  assert.equal(STORAGE_SHIM.includes('localStorage'), true);
+  assert.equal(STORAGE_SHIM.includes('sessionStorage'), true);
+  assert.equal(STORAGE_SHIM.includes('new Proxy'), true);
+  assert.equal(STORAGE_SHIM.includes('window[name]'), true);
+  assert.equal(STORAGE_SHIM.includes('<!--'), false);
 });
 
 test('预览文档默认与 strict 模式一致', () => {
@@ -296,16 +319,36 @@ test('预览文档默认与 strict 模式一致', () => {
 test('动画预览文档保留原作并注入 CSP', () => {
   const source = '<!doctype html><html><head><title>原作</title><base href="https://evil.example/"><meta http-equiv="refresh" content="0;url=https://evil.example"></head><body><script>alert(1)</script><div>作品</div></body></html>';
   const document_html = preview_document(source, '作品', 'animated');
-  assert.equal(document_html.includes(`<head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}"><title>原作</title>`), true);
+  assert.equal(document_html.includes(`<head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}">${STORAGE_SHIM}<title>原作</title>`), true);
   assert.equal(document_html.includes('<script>alert(1)</script>'), true);
   assert.equal(document_html.includes('refresh'), false);
   assert.equal(document_html.includes('evil.example'), false);
   assert.equal(document_html.includes('<div>作品</div>'), true);
 });
 
+test('动画预览文档前置脚本位于 CSP 之后原作脚本之前', () => {
+  const source = '<!doctype html><html><head><script>window.early = 1;</script></head><body><script>window.late = 1;</script></body></html>';
+  const document_html = preview_document(source, '作品', 'animated');
+  const csp_at = document_html.indexOf('Content-Security-Policy');
+  const shim_at = document_html.indexOf(STORAGE_SHIM);
+  const early_at = document_html.indexOf('window.early');
+  const late_at = document_html.indexOf('window.late');
+  assert.equal(csp_at >= 0 && shim_at > csp_at, true);
+  assert.equal(early_at > shim_at, true);
+  assert.equal(late_at > shim_at, true);
+  const head_only = preview_document('<!doctype html><div>作品</div>', '作品', 'animated');
+  assert.equal(head_only.indexOf(STORAGE_SHIM) < head_only.indexOf('<div>作品</div>'), true);
+});
+
 test('动画预览文档无 head 时补 head', () => {
   const with_doctype = preview_document('<!doctype html><div>作品</div>', '作品', 'animated');
-  assert.equal(with_doctype.startsWith(`<!doctype html><head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}"></head><div>作品</div>`), true);
+  assert.equal(with_doctype.startsWith(`<!doctype html><head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}">${STORAGE_SHIM}</head><div>作品</div>`), true);
   const without_doctype = preview_document('<div>作品</div>', '作品', 'animated');
-  assert.equal(without_doctype.startsWith(`<!doctype html><head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}"></head><div>作品</div>`), true);
+  assert.equal(without_doctype.startsWith(`<!doctype html><head><meta http-equiv="Content-Security-Policy" content="${PREVIEW_ANIMATED_CSP}">${STORAGE_SHIM}</head><div>作品</div>`), true);
+});
+
+test('strict 模式不注入前置脚本', () => {
+  const strict = preview_document('<div>作品</div>', '作品', 'strict');
+  assert.equal(strict.includes(STORAGE_SHIM), false);
+  assert.equal(strict.includes('localStorage'), false);
 });
