@@ -1,4 +1,6 @@
-src/ui/.npm-cache/
-dist/
 node_modules/
+dist/
 config.yaml
+.npm-cache/
+.allcodebot/
+.allcodebot_images/

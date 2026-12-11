@@ -3,7 +3,7 @@ const LIMITS = [
   ['max_output_tokens', '最大输出长度', ['max_output_tokens', 'max_completion_tokens', 'max_output_length', 'max_tokens']]
 ];
 
-const DEFAULT_TIMEOUT_MS = 120_000;
+export const DEFAULT_TIMEOUT_MS = 120_000;
 
 export function normalize_endpoint(value) {
   let url;
@@ -14,7 +14,7 @@ export function normalize_endpoint(value) {
   return url.href.replace(/\/+$/, '');
 }
 
-function cancelled_error() {
+export function cancelled_error() {
   const error = new Error('请求已取消');
   error.name = 'AbortError';
   error.cancelled = true;

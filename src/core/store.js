@@ -1,63 +1,21 @@
-import { completion_body, extract_html, is_cancelled, normalize_endpoint, read_models, request } from './provider.js';
-
-const ARCHIVE_KEY = 'llmtest.works.v1';
-const SETTINGS_KEY = 'llmtest.settings.v1';
-const SETTINGS_VERSION = 1;
-const DEFAULT_ENDPOINT = 'https://api.openai.com/v1';
-const DEFAULT_TIMEOUT_MS = 120_000;
-const MIN_MASK_KEY_LENGTH = 8;
-const DEFAULT_SETTINGS = {
-  endpoint: DEFAULT_ENDPOINT,
-  concurrency: 1,
-  prompt: '',
-  selected_model_ids: [],
-  model_parameters: {},
-  remember_key: false
-};
-
-function read_stored(storage, key) {
-  try {
-    const raw = storage().getItem(key);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function read_works(storage) {
-  const value = read_stored(storage, ARCHIVE_KEY);
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter(work => typeof work?.id === 'string' && typeof work.html === 'string')
-    .map(work => ({ ...work, title: typeof work.title === 'string' ? work.title : '' }));
-}
-
-function read_settings(storage) {
-  const value = read_stored(storage, SETTINGS_KEY);
-  const stored = value?.version === SETTINGS_VERSION ? value : null;
-  const settings = { ...DEFAULT_SETTINGS };
-  if (typeof stored?.endpoint === 'string') {
-    try { settings.endpoint = normalize_endpoint(stored.endpoint); } catch { settings.endpoint = DEFAULT_ENDPOINT; }
-  }
-  if (Number.isSafeInteger(stored?.concurrency) && stored.concurrency > 0) settings.concurrency = stored.concurrency;
-  if (typeof stored?.prompt === 'string') settings.prompt = stored.prompt;
-  if (Array.isArray(stored?.selected_model_ids)) {
-    settings.selected_model_ids = [...new Set(stored.selected_model_ids.filter(id => typeof id === 'string'))];
-  }
-  if (stored?.model_parameters && typeof stored.model_parameters === 'object' && !Array.isArray(stored.model_parameters)) {
-    settings.model_parameters = stored.model_parameters;
-  }
-  settings.remember_key = stored?.remember_key === true;
-  const key = settings.remember_key && typeof stored?.api_key === 'string' ? stored.api_key.trim() : '';
-  return { settings, key };
-}
+import {
+  cancelled_error, completion_body, DEFAULT_TIMEOUT_MS, extract_html, is_cancelled, normalize_endpoint, read_models, request
+} from './provider.js';
+import {
+  drop_settings, MIN_MASK_KEY_LENGTH, read_settings, read_works, write_settings, write_works
+} from './settings.js';
 
 export function work_title(work) {
   const title = typeof work?.title === 'string' ? work.title.trim() : '';
   return title || work?.model_id || '作品';
 }
 
-export function create_app({ fetcher = globalThis.fetch, storage = () => globalThis.localStorage, timeout_ms = DEFAULT_TIMEOUT_MS } = {}) {
+function create_id() {
+  const values = globalThis.crypto.getRandomValues(new Uint32Array(4));
+  return Array.from(values, value => value.toString(16).padStart(8, '0')).join('');
+}
+
+export function create_store({ fetcher = globalThis.fetch, storage = () => globalThis.localStorage, timeout_ms = DEFAULT_TIMEOUT_MS } = {}) {
   const restored = read_settings(storage);
   let settings = restored.settings;
   let key = restored.key;
@@ -80,48 +38,15 @@ export function create_app({ fetcher = globalThis.fetch, storage = () => globalT
   }
 
   function persist_settings() {
-    try {
-      const payload = {
-        version: SETTINGS_VERSION,
-        endpoint: settings.endpoint,
-        concurrency: settings.concurrency,
-        prompt: settings.prompt,
-        selected_model_ids: settings.selected_model_ids,
-        model_parameters: settings.model_parameters,
-        remember_key: settings.remember_key
-      };
-      if (settings.remember_key && key) payload.api_key = key;
-      storage().setItem(SETTINGS_KEY, JSON.stringify(payload));
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  function drop_stored_settings() {
-    try {
-      const store = storage();
-      store.removeItem(SETTINGS_KEY);
-      const raw = store.getItem(SETTINGS_KEY);
-      if (raw === null) return true;
-      const stored = JSON.parse(raw);
-      return !(typeof stored?.api_key === 'string' && stored.api_key);
-    } catch {
-      return false;
-    }
+    return write_settings(storage, settings, key);
   }
 
   function persist_works() {
-    try {
-      storage().setItem(ARCHIVE_KEY, JSON.stringify(works));
-      return true;
-    } catch {
-      return false;
-    }
+    return write_works(storage, works);
   }
 
   function begin_operation() {
-    if (active_controller) active_controller.abort(new DOMException('请求已取消', 'AbortError'));
+    if (active_controller) active_controller.abort(cancelled_error());
     operation_id += 1;
     active_controller = new AbortController();
     busy = true;
@@ -137,7 +62,7 @@ export function create_app({ fetcher = globalThis.fetch, storage = () => globalT
 
   function cancel() {
     if (!active_controller) return false;
-    active_controller.abort(new DOMException('请求已取消', 'AbortError'));
+    active_controller.abort(cancelled_error());
     return true;
   }
 
@@ -151,7 +76,9 @@ export function create_app({ fetcher = globalThis.fetch, storage = () => globalT
       models_error = '';
       runs = [];
     }
-    if (typeof next.api_key === 'string' && next.api_key.trim()) key = next.api_key.trim();
+    const next_key = typeof next.api_key === 'string' ? next.api_key.trim() : '';
+    if (next_key) key = next_key;
+    else if (next.remember_key !== true) key = '';
     settings = {
       endpoint,
       concurrency: Number.isSafeInteger(next.concurrency) && next.concurrency > 0 ? next.concurrency : settings.concurrency,
@@ -170,9 +97,10 @@ export function create_app({ fetcher = globalThis.fetch, storage = () => globalT
     const operation = begin_operation();
     models_status = 'loading';
     models_error = '';
+    const key_snapshot = key;
     publish();
     try {
-      const payload = await request(fetcher, settings.endpoint, key, 'models', null, { signal: operation.signal, timeout_ms });
+      const payload = await request(fetcher, settings.endpoint, key_snapshot, 'models', null, { signal: operation.signal, timeout_ms });
       if (operation.id !== operation_id) return;
       models = read_models(payload);
       models_status = 'ready';
@@ -192,7 +120,7 @@ export function create_app({ fetcher = globalThis.fetch, storage = () => globalT
 
   function archive(run) {
     const work = {
-      id: Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join(''),
+      id: create_id(),
       model_id: run.model_id, title: '', html: run.html,
       duration_ms: run.duration_ms, created_at: new Date().toISOString()
     };
@@ -204,16 +132,17 @@ export function create_app({ fetcher = globalThis.fetch, storage = () => globalT
 
   async function run_model(model, run, operation) {
     const started_at = performance.now();
+    const key_snapshot = key;
     run.status = 'running';
     publish();
     try {
       const body = completion_body(model, settings);
-      const html = extract_html(await request(fetcher, settings.endpoint, key, 'chat/completions', body, { signal: operation.signal, timeout_ms }));
-      if (key && key.length >= MIN_MASK_KEY_LENGTH) {
-        run.html = html.replaceAll(key, '[已隐藏]');
+      const html = extract_html(await request(fetcher, settings.endpoint, key_snapshot, 'chat/completions', body, { signal: operation.signal, timeout_ms }));
+      if (key_snapshot && key_snapshot.length >= MIN_MASK_KEY_LENGTH) {
+        run.html = html.replaceAll(key_snapshot, '[已隐藏]');
       } else {
         run.html = html;
-        if (key) run.notice = `密钥长度不足 ${MIN_MASK_KEY_LENGTH} 位，已跳过内容中的密钥替换`;
+        if (key_snapshot) run.notice = `密钥长度不足 ${MIN_MASK_KEY_LENGTH} 位，已跳过内容中的密钥替换`;
       }
       run.status = 'success';
     } catch (error) {
@@ -307,10 +236,11 @@ export function create_app({ fetcher = globalThis.fetch, storage = () => globalT
   }
 
   function clear_key() {
+    if (busy) return false;
     key = '';
     settings = { ...settings, remember_key: false };
     let saved = persist_settings();
-    if (!saved) saved = drop_stored_settings();
+    if (!saved) saved = drop_settings(storage);
     publish();
     return saved;
   }
