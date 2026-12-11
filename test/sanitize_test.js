@@ -352,3 +352,32 @@ test('strict 模式不注入前置脚本', () => {
   assert.equal(strict.includes(STORAGE_SHIM), false);
   assert.equal(strict.includes('localStorage'), false);
 });
+
+test('SVG 自闭合标签保留斜杠且不吞并兄弟', () => {
+  const source = '<svg viewBox="0 0 10 10"><defs><linearGradient id="g"><stop offset="0" stop-color="#fff"/></linearGradient><filter id="f"><feGaussianBlur stdDeviation="2"/></filter></defs><rect x="1" y="1" width="8" height="8"/><circle cx="5" cy="5" r="2"/><ellipse cx="5" cy="5" rx="2" ry="1"/><line x1="0" y1="0" x2="9" y2="9"/><path d="M0 0 L4 2 L0 4 z"/><g><animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="2s"/></g></svg>';
+  const html = sanitize_html(source);
+  assert.equal(html.includes('<stop offset="0" stop-color="#fff" />'), true);
+  assert.equal(html.includes('<feGaussianBlur stdDeviation="2" />'), true);
+  assert.equal(html.includes('<rect x="1" y="1" width="8" height="8" />'), true);
+  assert.equal(html.includes('<circle cx="5" cy="5" r="2" />'), true);
+  assert.equal(html.includes('<ellipse cx="5" cy="5" rx="2" ry="1" />'), true);
+  assert.equal(html.includes('<line x1="0" y1="0" x2="9" y2="9" />'), true);
+  assert.equal(html.includes('<path d="M0 0 L4 2 L0 4 z" />'), true);
+  assert.equal(html.includes('<animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="2s" />'), true);
+  assert.equal(sanitize_html('<svg><rect width="1" height="1"/><circle r="1"/></svg>'), '<svg><rect width="1" height="1" /><circle r="1" /></svg>');
+  assert.equal(html.includes('</rect>'), false);
+  assert.equal(html.includes('</circle>'), false);
+  assert.equal(html.includes('</path>'), false);
+});
+
+test('SVG 成对写法仍输出闭合标签', () => {
+  assert.equal(sanitize_html('<svg><rect width="1" height="1"></rect><circle r="1"></circle></svg>'), '<svg><rect width="1" height="1"></rect><circle r="1"></circle></svg>');
+  assert.equal(sanitize_html('<svg><g><path d="M0 0"></path></g></svg>'), '<svg><g><path d="M0 0"></path></g></svg>');
+});
+
+test('非 SVG 上下文空元素与无效自闭合保持现状', () => {
+  assert.equal(sanitize_html('<div>前<br>后</div>'), '<div>前<br>后</div>');
+  assert.equal(sanitize_html('<div>前<br/>后</div>'), '<div>前<br>后</div>');
+  assert.equal(sanitize_html('<div/>'), '<div></div>');
+  assert.equal(sanitize_html('<div>前<img src="x"/>后</div>'), '<div>前后</div>');
+});

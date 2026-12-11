@@ -490,8 +490,9 @@ export function sanitize_html(html) {
       index = skip_element(source, index, lower, lower_copy());
       continue;
     }
-    output += `<${name}${build_attributes(tag.attributes)}>`;
-    if ((!context_svg && VOID_TAGS.has(lower)) || (tag.self_closing && context_svg)) continue;
+    const self_closed = tag.self_closing && context_svg;
+    output += `<${name}${build_attributes(tag.attributes)}${self_closed ? ' />' : '>'}`;
+    if ((!context_svg && VOID_TAGS.has(lower)) || self_closed) continue;
     push_entry({ tag: lower, name, svg: context_svg });
     if (context_svg) svg_depth += 1;
   }
