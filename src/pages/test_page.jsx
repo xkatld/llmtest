@@ -1,13 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { History, RefreshCw, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { normalize_endpoint } from '@/core/provider.js';
-import { clone_run_parameters, DEFAULT_RUN_PARAMETERS, validate_run_parameters } from '@/core/settings.js';
+import { clone_run_parameters, COUNT_FIELDS, DEFAULT_RUN_PARAMETERS, execution_plan, validate_run_parameters } from '@/core/settings.js';
 import { use_store } from '@/core/use_store.js';
 import { Stepper } from '@/components/ui/stepper';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { ConnectStep } from '@/components/test/connect_step';
 import { ModelStep } from '@/components/test/model_step';
 import { ParamsStep } from '@/components/test/params_step';
-import { ResultStep } from '@/components/test/result_step';
+import { ResultStep, TASK_STATUS } from '@/components/test/result_step';
 
 const STEPS = [
   { key: 'connect', label: '连接接口' },
@@ -31,6 +34,7 @@ function to_draft(settings) {
     endpoint: settings.endpoint ?? '',
     api_key: '',
     concurrency: String(settings.concurrency ?? 1),
+    ...Object.fromEntries(Object.keys(COUNT_FIELDS).map(field => [field, String(settings[field] ?? 1)])),
     remember_key: settings.remember_key === true,
     prompt: settings.prompt ?? '',
     selected_model_ids: [...(settings.selected_model_ids ?? [])],
@@ -65,6 +69,7 @@ function build_settings(draft, settings) {
     endpoint: draft.endpoint.trim(),
     api_key: draft.api_key,
     concurrency: concurrency_number(draft.concurrency) ?? settings.concurrency,
+    ...execution_plan(draft, draft.selected_model_ids.length).counts,
     prompt: draft.prompt,
     selected_model_ids: [...draft.selected_model_ids],
     run_parameters: draft.run_parameters,
@@ -77,13 +82,66 @@ function next_key(key) {
   return STEPS[index + 1]?.key ?? null;
 }
 
+function TaskLookup({ task_id, busy, on_restore }) {
+  const [value, set_value] = useState(task_id);
+  return (
+    <form className="flex min-w-0 items-center gap-2 sm:w-96" onSubmit={event => {
+      event.preventDefault();
+      if (!busy && value.trim()) on_restore(value.trim());
+    }}>
+      <Input aria-label="任务编号" placeholder="任务编号" value={value} disabled={busy}
+        spellCheck={false} autoComplete="off" onChange={event => set_value(event.target.value)} />
+      <Button type="submit" variant="outline" disabled={busy || !value.trim()}>
+        <History />恢复任务
+      </Button>
+    </form>
+  );
+}
+
+function TaskHistory({ state, on_load, on_restore }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <select className="h-9 min-w-0 max-w-full flex-1 rounded-md border bg-background px-2 text-sm"
+        aria-label="当前会话任务历史" value="" disabled={state.busy || !state.history.length}
+        onChange={event => { if (event.target.value) on_restore(event.target.value); }}>
+        <option value="">{state.history_loading ? '正在获取任务历史' : `当前会话任务历史 · ${state.history.length} 条`}</option>
+        {state.history.map(task => (
+          <option key={task.id} value={task.id}>
+            {task.id} · {TASK_STATUS[task.status] ?? task.status}
+            {task.progress ? ` · ${task.progress.done} / ${task.progress.total}` : ''}
+          </option>
+        ))}
+      </select>
+      <Button type="button" variant="outline" size="icon" aria-label="刷新任务历史" title="刷新任务历史"
+        disabled={state.history_loading} onClick={on_load}><RefreshCw /></Button>
+      {state.history_error ? <p className="w-full text-sm text-destructive" role="alert">任务历史：{state.history_error}</p> : null}
+    </div>
+  );
+}
+
 function TestPage() {
-  const { state, save_settings, fetch_models, start_test, retry_run, cancel, clear_key } = use_store();
+  const { state, save_settings, fetch_models, start_test, retry_run, restore_task, cancel, clear_key,
+    load_history, load_result, retry_submission, resume_task, retry_archives, reconnect } = use_store();
   const [draft, set_draft] = useState(() => to_draft(state.settings));
-  const [step, set_step] = useState('connect');
-  const [visited, set_visited] = useState(['connect']);
+  const [step, set_step] = useState(state.task_id ? 'result' : 'connect');
+  const [visited, set_visited] = useState(state.task_id ? ['connect', 'result'] : ['connect']);
+  const initial_task = useRef(state.busy || state.pending_submission ? '' : state.task_id);
   const [param_error, set_param_error] = useState('');
   const errors = useMemo(() => validate(draft), [draft]);
+  const model_count = state.models.filter(model => draft.selected_model_ids.includes(model.id)).length;
+  const plan = execution_plan(draft, model_count);
+
+  useEffect(() => {
+    load_history();
+    window.addEventListener('online', load_history);
+    return () => window.removeEventListener('online', load_history);
+  }, [load_history]);
+
+  useEffect(() => {
+    const id = initial_task.current;
+    initial_task.current = '';
+    if (id) restore_task(id).catch(error => toast.error(error.message));
+  }, [restore_task]);
 
   const update = patch => set_draft(current => ({ ...current, ...patch }));
 
@@ -93,11 +151,16 @@ function TestPage() {
   };
 
   const go_back = () => {
+    if (step === 'result' && !state.models.length) return go('connect');
     const index = STEPS.findIndex(item => item.key === step);
     if (index > 0) go(STEPS[index - 1].key);
   };
 
   function apply_save() {
+    if (plan.error) {
+      toast.error(plan.error);
+      return false;
+    }
     if (errors.endpoint) {
       toast.error(errors.endpoint);
       return false;
@@ -130,6 +193,7 @@ function TestPage() {
   }
 
   const handle_next = () => {
+    if (step === 'models' && plan.error) return go('params');
     if (!apply_save()) return;
     const target = next_key(step);
     if (target) go(target);
@@ -145,7 +209,7 @@ function TestPage() {
       toast.error('请先获取模型');
       return;
     }
-    if (!draft.selected_model_ids.length) {
+    if (!model_count) {
       toast.error('请至少选择一个模型');
       return;
     }
@@ -175,24 +239,31 @@ function TestPage() {
   };
 
   const handle_rerun = async () => {
-    if (!apply_save()) return;
-    const ids = state.last_run_model_ids ?? [];
-    if (!ids.length) {
-      toast.error('没有可重新运行的模型清单');
-      return;
-    }
+    try { await retry_run(); } catch (error) { toast.error(error.message); }
+  };
+
+  const handle_resubmit = async () => {
+    go('result');
+    try { await retry_submission(); } catch (error) { toast.error(error.message); }
+  };
+
+  const handle_restore = async id => {
+    go('result');
+    try { await restore_task(id); } catch (error) { toast.error(error.message); }
+  };
+
+  const handle_resume = async api_key => {
+    try { await resume_task(api_key); } catch (error) { toast.error(error.message); }
+  };
+
+  const handle_retry = async run_id => {
+    try { await retry_run(run_id); } catch (error) { toast.error(error.message); }
+  };
+
+  const handle_cancel = async () => {
     try {
-      await start_test(ids);
-      update({ selected_model_ids: [] });
+      if (!await cancel()) toast.error('当前没有可取消的操作');
     } catch (error) { toast.error(error.message); }
-  };
-
-  const handle_retry = async model_id => {
-    try { await retry_run(model_id); } catch (error) { toast.error(error.message); }
-  };
-
-  const handle_cancel = () => {
-    if (!cancel()) toast.error('当前没有可取消的操作');
   };
 
   const handle_clear_key = () => {
@@ -228,12 +299,37 @@ function TestPage() {
   const clear_selection = () => update({ selected_model_ids: [] });
 
   const no_models = state.models.length === 0;
-  const no_selection = draft.selected_model_ids.length === 0;
+  const no_selection = model_count === 0;
   const no_prompt = !draft.prompt.trim();
 
   return (
     <div className="flex flex-col gap-6">
-      <h1>模型测试</h1>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <h1>模型测试</h1>
+        <TaskLookup key={state.task_id} task_id={state.task_id} busy={state.busy} on_restore={handle_restore} />
+      </div>
+      <TaskHistory state={state} on_load={load_history} on_restore={handle_restore} />
+      {state.pending_archives > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm" role="alert">
+          {state.pending_archives} 条结果尚未写入本地，请在刷新前重试
+          <Button type="button" variant="outline" size="sm" onClick={retry_archives}><RotateCcw />重试归档</Button>
+        </div>
+      ) : null}
+      {state.pending_submission && !state.busy ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
+          上次提交结果未知
+          <Button type="button" variant="outline" size="sm" onClick={handle_resubmit}><RotateCcw />重试原提交</Button>
+        </div>
+      ) : null}
+      {state.reconnecting ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
+          {state.cancel_pending ? '取消请求待重试，正在自动重连' : state.task_error}
+          <Button type="button" size="sm" variant="outline" onClick={reconnect}><RefreshCw />立即重连</Button>
+          {state.tracking ? (
+            <Button type="button" size="sm" variant="outline" onClick={() => go('result')}>查看任务</Button>
+          ) : <Button type="button" size="sm" variant="outline" onClick={handle_cancel}>停止重试</Button>}
+        </div>
+      ) : null}
       <Stepper steps={STEPS} current={step} visited={visited} onChange={go} />
       {step === 'connect' ? (
         <ConnectStep
@@ -274,6 +370,10 @@ function TestPage() {
           value={draft.run_parameters}
           onChange={next => { set_param_error(''); update({ run_parameters: next }); }}
           concurrency={draft.concurrency}
+          counts={draft}
+          plan={plan}
+          model_count={model_count}
+          on_counts_change={update}
           on_concurrency_change={next => update({ concurrency: next })}
           concurrency_error={concurrency_message(draft.concurrency)}
           prompt={draft.prompt}
@@ -281,21 +381,31 @@ function TestPage() {
           error={param_error}
           on_back={go_back}
           on_start={handle_start}
-          start_disabled={no_prompt || state.busy}
-          start_hint={no_prompt ? '提示词为空，请先在运行参数中填写提示词' : ''}
+          start_disabled={no_prompt || state.busy || no_selection || Boolean(plan.error)}
+          start_hint={plan.error || (no_selection ? '请至少选择一个模型' : no_prompt ? '提示词为空，请先在运行参数中填写提示词' : '')}
         />
       ) : null}
       {step === 'result' ? (
         <ResultStep
+          key={state.task_id}
+          task_id={state.task_id}
+          task_status={state.task_status}
+          task_endpoint={state.task_endpoint}
+          on_resume={handle_resume}
+          task_error={state.reconnecting ? '' : state.task_error}
+          task_notice={state.task_notice}
+          tracking={state.tracking}
+          cancelling={state.cancelling}
           runs={state.runs}
           models={state.models}
           progress={state.progress}
           busy={state.busy}
           on_retry={handle_retry}
+          on_load={load_result}
           on_cancel={handle_cancel}
           on_back={go_back}
           on_rerun={handle_rerun}
-          rerun_disabled={state.busy}
+          rerun_disabled={state.busy || !state.last_run_model_ids.length}
         />
       ) : null}
     </div>

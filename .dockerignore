@@ -1,0 +1,13 @@
+**
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!config.yaml.bak
+!src/
+!src/**
+!server/
+!server/*.js
+**/config.yaml
+**/*.sqlite*
+**/node_modules/

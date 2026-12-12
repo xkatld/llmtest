@@ -1,0 +1,18 @@
+services:
+  llmtest:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:${LLMTEST_CONTAINER_PORT:-3000}"
+    volumes:
+      - type: bind
+        source: ${LLMTEST_CONFIG:-./config.yaml.bak}
+        target: /app/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - llmtest_data:/app/data
+
+volumes:
+  llmtest_data:

@@ -8,7 +8,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { StepActions, StepCard } from '@/components/test/step_card';
 import {
-  CONTEXT_WINDOW_OPTIONS, DEFAULT_RUN_PARAMETERS, MAX_OUTPUT_OPTIONS, REASONING_OPTIONS, RESERVED_PARAM_KEYS
+  CONTEXT_WINDOW_OPTIONS, COUNT_FIELDS, DEFAULT_RUN_PARAMETERS, MAX_OUTPUT_OPTIONS, MAX_RUNS, REASONING_OPTIONS, RESERVED_PARAM_KEYS
 } from '@/core/settings.js';
 
 const TYPE_OPTIONS = [
@@ -84,6 +84,7 @@ function OptionSelect({ id, label, value, options, on_change }) {
 
 function ParamsStep({
   value, onChange, concurrency, on_concurrency_change, concurrency_error,
+  counts, on_counts_change, plan, model_count,
   prompt, on_prompt_change, error, on_back, on_start, start_disabled, start_hint
 }) {
   const next_id = useRef(0);
@@ -170,6 +171,15 @@ function ParamsStep({
           />
           <FieldError message={concurrency_error} />
         </div>
+        {Object.entries(COUNT_FIELDS).map(([field, label]) => (
+          <div key={field} className="flex flex-col gap-2">
+            <Label htmlFor={field}>{label}</Label>
+            <Input id={field} type="number" min={1} max={MAX_RUNS} step={1} inputMode="numeric" className="h-9"
+              value={counts[field]} aria-invalid={plan.field === field}
+              onChange={event => on_counts_change({ [field]: event.target.value })} />
+            <FieldError message={plan.field === field ? plan.error : ''} />
+          </div>
+        ))}
         <div className="flex flex-col gap-2">
           <div className="flex h-9 items-center gap-2">
             <Switch
@@ -182,6 +192,11 @@ function ParamsStep({
           <p className="text-xs leading-none text-muted-foreground">边生成边接收，接口需支持流式</p>
         </div>
         <div className="flex flex-col gap-2 md:col-span-2">
+          <div role="status" className="text-sm tabular-nums">
+            {plan.error ? <FieldError message={plan.field ? '' : plan.error} /> : (
+              <>预计执行总次数：{plan.total} 次 · {model_count} 个模型 × 每个 {plan.repeat_count} 次 · 上限 {MAX_RUNS} 次</>
+            )}
+          </div>
           <Label>自定义参数</Label>
           {rows.length === 0 ? (
             <p className="text-xs leading-none text-muted-foreground">暂无自定义参数</p>

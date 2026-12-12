@@ -9,6 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 
 const STATUS = {
   queued: { label: '排队中', variant: 'secondary' },
+  paused: { label: '已暂停', variant: 'secondary' },
   running: { label: '运行中', variant: 'default' },
   success: { label: '成功', variant: 'outline' },
   failed: { label: '失败', variant: 'destructive' },
@@ -36,7 +37,8 @@ function IconAction({ label, disabled, on_click, children }) {
   );
 }
 
-function RunRow({ run, name, busy, on_retry, on_preview }) {
+function RunRow({ run, name, busy, on_retry, on_preview, on_load }) {
+  const [loading, set_loading] = useState(false);
   const status = STATUS[run.status] ?? { label: run.status, variant: 'outline' };
   const notice = [run.status === 'failed' ? run.error : '', run.notice].filter(Boolean).join('；');
   const retryable = run.status === 'failed' || run.status === 'cancelled';
@@ -46,13 +48,18 @@ function RunRow({ run, name, busy, on_retry, on_preview }) {
     ? `已接收 ${format_received(run.received)} 字符`
     : '';
 
-  async function copy() {
+  async function open_result(copy) {
+    set_loading(true);
     try {
+      const result = await on_load(run.id);
+      if (!copy) return on_preview(result);
       if (!navigator.clipboard) throw new Error('当前环境不支持剪贴板');
-      await navigator.clipboard.writeText(run.html);
+      await navigator.clipboard.writeText(result.html);
       toast.success('已复制 HTML');
     } catch (error) {
-      toast.error(error.message || '复制失败');
+      if (!error.cancelled) toast.error(error.message || '加载结果失败');
+    } finally {
+      set_loading(false);
     }
   }
 
@@ -63,7 +70,7 @@ function RunRow({ run, name, busy, on_retry, on_preview }) {
           {name}
           {has_duration ? <span className="font-normal tabular-nums text-muted-foreground md:hidden"> · {duration}</span> : null}
         </span>
-        <Badge variant={status.variant} className="shrink-0">{status.label}</Badge>
+        <Badge variant={status.variant} className="shrink-0">{loading ? '加载中' : status.label}</Badge>
         {received_text ? (
           <span className="hidden shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground min-[380px]:block">{received_text}</span>
         ) : null}
@@ -72,16 +79,16 @@ function RunRow({ run, name, busy, on_retry, on_preview }) {
         </span>
         <div className="flex shrink-0 items-center gap-1">
           {retryable ? (
-            <IconAction label="重试" disabled={busy} on_click={() => on_retry(run.model_id)}>
+            <IconAction label="重试" disabled={busy} on_click={() => on_retry(run.id)}>
               <RotateCcw />
             </IconAction>
           ) : null}
           {run.status === 'success' ? (
             <>
-              <IconAction label="复制 HTML" on_click={copy}>
+              <IconAction label="复制 HTML" disabled={loading} on_click={() => open_result(true)}>
                 <Copy />
               </IconAction>
-              <IconAction label="查看大图" on_click={() => on_preview(run)}>
+              <IconAction label="查看大图" disabled={loading} on_click={() => open_result(false)}>
                 <Maximize2 />
               </IconAction>
             </>
@@ -98,34 +105,39 @@ function RunRow({ run, name, busy, on_retry, on_preview }) {
   );
 }
 
-function RunList({ runs, models, progress, busy, on_retry, on_cancel }) {
+function RunList({ runs, models, progress, busy, tracking, cancelling, on_retry, on_load, on_cancel }) {
   const [preview, set_preview] = useState(null);
   const percent = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
-  const name_of = model_id => models.find(model => model.id === model_id)?.name ?? model_id;
+  const repeated = new Set(runs.filter(run => run.repeat_index > 1).map(run => run.model_id));
+  const name_of = run => {
+    const name = models.find(model => model.id === run.model_id)?.name ?? run.model_id;
+    return repeated.has(run.model_id) ? `${name} · 第 ${run.repeat_index} 次` : name;
+  };
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-3">
         <Progress className="w-24 md:w-40" value={percent} aria-label="运行进度" />
         <span className="text-sm tabular-nums text-muted-foreground">{progress.done} / {progress.total}</span>
-        {busy ? (
-          <Button type="button" variant="destructive" size="sm" className="ml-auto" onClick={on_cancel}>
+        {tracking ? (
+          <Button type="button" variant="destructive" size="sm" className="ml-auto" disabled={cancelling} onClick={on_cancel}>
             <X />
-            取消
+            {cancelling ? '正在取消' : '取消'}
           </Button>
         ) : null}
       </div>
       {runs.length === 0 ? (
-        <p className="text-sm text-muted-foreground">尚未运行，返回运行参数步骤点击「开始运行」后在此显示结果。</p>
+        <p className="text-sm text-muted-foreground">{busy ? '正在获取运行记录' : '暂无运行记录'}</p>
       ) : (
         <div className="flex flex-col divide-y">
           {runs.map(run => (
             <RunRow
-              key={run.model_id}
+              key={run.id}
               run={run}
-              name={name_of(run.model_id)}
+              name={name_of(run)}
               busy={busy}
               on_retry={on_retry}
+              on_load={on_load}
               on_preview={set_preview}
             />
           ))}
@@ -135,7 +147,7 @@ function RunList({ runs, models, progress, busy, on_retry, on_cancel }) {
         open={preview !== null}
         on_open_change={open => { if (!open) set_preview(null); }}
         html={preview?.html ?? ''}
-        title={preview ? name_of(preview.model_id) : ''}
+        title={preview ? name_of(preview) : ''}
       />
     </div>
   );

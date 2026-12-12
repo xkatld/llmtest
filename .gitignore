@@ -1,6 +1,9 @@
 node_modules/
 dist/
 config.yaml
+data/
+*.sqlite
+*.sqlite-*
 .npm-cache/
 .allcodebot/
 .allcodebot_images/

@@ -290,6 +290,48 @@ function read_raw_text(source, index, name, lower_source) {
   return { text: source.slice(index), end: source.length };
 }
 
+export function complete_html(source) {
+  if (typeof source !== 'string' || !source.trim().endsWith('>')) return false;
+  const stack = [];
+  let found = false;
+  let cursor = 0;
+  while (cursor < source.length) {
+    const start = source.indexOf('<', cursor);
+    if (start < 0) break;
+    const special = skip_special(source, start);
+    if (special !== -1) {
+      if (source.startsWith('<!--', start) && !source.slice(start, special).endsWith('-->')) return false;
+      cursor = special;
+      continue;
+    }
+    const tag = read_tag(source, start);
+    if (!tag) {
+      cursor = start + 1;
+      continue;
+    }
+    cursor = tag.end;
+    if (source[cursor - 1] !== '>') return false;
+    const name = tag.name.toLowerCase();
+    if (tag.closing) {
+      if (stack.pop() !== name) return false;
+      continue;
+    }
+    found = true;
+    if (VOID_TAGS.has(name)) continue;
+    if (tag.self_closing) {
+      if (!SVG_CANON.has(name) && !name.includes('-')) return false;
+      continue;
+    }
+    if (RAW_TEXT_TAGS.has(name)) {
+      const closing = new RegExp(`</${name}\\s*>`, 'ig');
+      closing.lastIndex = cursor;
+      if (!closing.exec(source)) return false;
+      cursor = closing.lastIndex;
+    } else stack.push(name);
+  }
+  return found && stack.length === 0 && (!/^\s*<!doctype\s+html\b/i.test(source) || /<\/html\s*>\s*$/i.test(source));
+}
+
 function skip_element(source, index, name, lower_source) {
   let depth = 1;
   let cursor = index;

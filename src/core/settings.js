@@ -12,14 +12,41 @@ export const WORKS_KEY = 'llmtest.works.v1';
 export const SETTINGS_VERSION = 2;
 export const DEFAULT_ENDPOINT = 'https://api.openai.com/v1';
 export const MIN_MASK_KEY_LENGTH = 8;
+export const MAX_RUNS = 1000;
+export const COUNT_FIELDS = {
+  single_repeat_count: '单模型重复次数',
+  batch_repeat_count: '批量重复次数',
+  batch_size: '批次大小'
+};
 export const DEFAULT_SETTINGS = {
   endpoint: DEFAULT_ENDPOINT,
   concurrency: 1,
+  single_repeat_count: 1,
+  batch_repeat_count: 1,
+  batch_size: 1,
   prompt: '',
   selected_model_ids: [],
   run_parameters: DEFAULT_RUN_PARAMETERS,
   remember_key: false
 };
+
+export function execution_plan(source, model_count) {
+  const counts = {};
+  for (const [field, label] of Object.entries(COUNT_FIELDS)) {
+    const raw = source[field] ?? (field !== 'batch_size' ? source.repeat_count : null) ?? DEFAULT_SETTINGS[field];
+    const value = Number(raw);
+    if (!/^\d+$/.test(String(raw)) || !Number.isSafeInteger(value) || value < 1 || value > MAX_RUNS) {
+      return { error: `${label}须为 1 到 ${MAX_RUNS} 的整数`, field };
+    }
+    counts[field] = value;
+  }
+  const repeat_count = model_count === 1 ? counts.single_repeat_count : counts.batch_repeat_count;
+  const total = model_count * repeat_count;
+  if (!Number.isSafeInteger(total) || total < 0 || total > MAX_RUNS) {
+    return { counts, error: `单个任务最多执行 ${MAX_RUNS} 次` };
+  }
+  return { counts, repeat_count, total };
+}
 
 export function resolve_storage(storage) {
   return typeof storage === 'function' ? storage() : storage;
@@ -104,6 +131,10 @@ export function read_settings(storage) {
     try { settings.endpoint = normalize_endpoint(stored.endpoint); } catch { settings.endpoint = DEFAULT_ENDPOINT; }
   }
   if (Number.isSafeInteger(stored?.concurrency) && stored.concurrency > 0) settings.concurrency = stored.concurrency;
+  for (const field of Object.keys(COUNT_FIELDS)) {
+    const count = stored?.[field] ?? (field !== 'batch_size' ? stored?.repeat_count : null);
+    if (Number.isSafeInteger(count) && count > 0 && count <= MAX_RUNS) settings[field] = count;
+  }
   if (typeof stored?.prompt === 'string') settings.prompt = stored.prompt;
   if (Array.isArray(stored?.selected_model_ids)) {
     settings.selected_model_ids = [...new Set(stored.selected_model_ids.filter(id => typeof id === 'string'))];
@@ -121,6 +152,7 @@ export function write_settings(storage, settings, key) {
     version: SETTINGS_VERSION,
     endpoint: settings.endpoint,
     concurrency: settings.concurrency,
+    ...execution_plan(settings, settings.selected_model_ids?.length ?? 0).counts,
     prompt: settings.prompt,
     selected_model_ids: settings.selected_model_ids,
     run_parameters: validate_run_parameters(with_stream(settings.run_parameters)) === null

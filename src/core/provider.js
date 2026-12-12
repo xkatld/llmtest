@@ -1,3 +1,5 @@
+import { complete_html } from './sanitize.js';
+
 const LIMIT_ALIASES = {
   context_window: ['context_window', 'context_length', 'max_context_length', 'max_model_len'],
   max_output_tokens: ['max_output_tokens', 'max_completion_tokens', 'max_output_length', 'max_tokens']
@@ -64,18 +66,17 @@ function timeout_error() {
 }
 
 function idle_error() {
-  const error = new Error('流式响应中断，已 60 秒无数据');
+  const error = new Error('流式响应超时，未收到有效内容');
   error.name = 'TimeoutError';
   error.timeout = true;
   error.idle = true;
   return error;
 }
 
-function reason_error(reason) {
-  if (reason?.cancelled) return cancelled_error();
-  if (reason?.idle) return idle_error();
-  if (reason?.timeout) return timeout_error();
-  return null;
+function request_error(message, status = 0) {
+  return Object.assign(new Error(message), {
+    status, retryable: !status || status === 408 || status === 429 || status >= 500
+  });
 }
 
 export function is_cancelled(error) {
@@ -86,53 +87,73 @@ function open_request(fetcher, endpoint, key, path, body, options = {}) {
   const { signal, timeout_ms = DEFAULT_TIMEOUT_MS, idle_timeout_ms = null } = options ?? {};
   if (signal?.aborted) throw cancelled_error();
   const controller = new AbortController();
-  const limit = idle_timeout_ms ?? timeout_ms;
-  const fail = idle_timeout_ms ? idle_error : timeout_error;
-  let timer = setTimeout(() => controller.abort(fail()), limit);
+  const timer = setTimeout(() => controller.abort(timeout_error()), timeout_ms);
+  let idle_timer;
+  function touch() {
+    if (!idle_timeout_ms || controller.signal.aborted) return;
+    clearTimeout(idle_timer);
+    idle_timer = setTimeout(() => controller.abort(idle_error()), idle_timeout_ms);
+  }
+  touch();
   const forward_abort = () => controller.abort(cancelled_error());
   signal?.addEventListener('abort', forward_abort, { once: true });
-  const headers = { Accept: 'application/json' };
+  const headers = { Accept: body?.stream ? 'text/event-stream' : 'application/json' };
+  if (options?.idempotency_key) headers['Idempotency-Key'] = options.idempotency_key;
   if (key) headers.Authorization = `Bearer ${key}`;
   if (body) headers['Content-Type'] = 'application/json';
   return {
     controller,
-    touch() {
-      if (!idle_timeout_ms || controller.signal.aborted) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => controller.abort(fail()), idle_timeout_ms);
+    touch,
+    async wait(promise) {
+      const current = controller.signal;
+      current.throwIfAborted();
+      let abort;
+      const stopped = new Promise((resolve, reject) => {
+        abort = () => reject(current.reason);
+        current.addEventListener('abort', abort, { once: true });
+      });
+      try { return await Promise.race([promise, stopped]); }
+      finally { current.removeEventListener('abort', abort); }
     },
     send: () => fetcher(`${endpoint}/${path}`, {
       headers, method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
-      credentials: 'omit', redirect: 'error', signal: controller.signal
+      credentials: endpoint === '/api' ? 'same-origin' : 'omit', redirect: 'error', signal: controller.signal
     }),
     close() {
       clearTimeout(timer);
+      clearTimeout(idle_timer);
       signal?.removeEventListener('abort', forward_abort);
     }
   };
 }
 
 async function send_request(pending) {
+  let response;
   try {
-    return await pending.send();
+    response = await pending.wait(pending.send());
   } catch {
-    throw reason_error(pending.controller.signal.reason) ?? new Error('接口连接失败，请检查地址、网络和跨域配置');
+    throw pending.controller.signal.reason ?? request_error('接口连接失败，请检查地址、网络和跨域配置');
   }
+  if (!response.ok) throw request_error(`接口请求失败，HTTP ${response.status}`, response.status);
+  return response;
 }
 
 export async function request(fetcher, endpoint, key, path, body, options = {}) {
   const pending = open_request(fetcher, endpoint, key, path, body, options);
   try {
     const response = await send_request(pending);
-    if (!response.ok) throw new Error(`接口请求失败，HTTP ${response.status}`);
     try {
-      return await response.json();
-    } catch {
-      throw reason_error(pending.controller.signal.reason) ?? new Error('接口未返回有效 JSON');
+      return await pending.wait(response.json());
+    } catch (error) {
+      throw pending.controller.signal.reason ?? (error instanceof TypeError ? request_error('响应传输中断') : new Error('接口未返回有效 JSON'));
     }
   } finally {
     pending.close();
   }
+}
+
+function response_error(message, error_type, finish_reason = null) {
+  return Object.assign(new Error(message), { error_type, finish_reason });
 }
 
 export function stream_line_content(line) {
@@ -141,74 +162,105 @@ export function stream_line_content(line) {
   const payload = text.slice(5).trim();
   if (payload === '[DONE]') return { done: true, content: '' };
   let parsed;
-  try { parsed = JSON.parse(payload); } catch { return null; }
-  const content = parsed?.choices?.[0]?.delta?.content;
+  if (!payload) return null;
+  try { parsed = JSON.parse(payload); } catch { throw response_error('流式数据格式无效', 'invalid_response'); }
+  if (!Array.isArray(parsed?.choices)) throw response_error('流式接口返回异常', 'invalid_response');
+  const choice = parsed.choices[0];
+  const reason = choice?.finish_reason;
+  const invalid = message => response_error(message, 'invalid_response', typeof reason === 'string' ? reason : null);
+  if (parsed.error) throw invalid('流式接口返回异常');
+  if (!choice && parsed.choices.length) throw invalid('流式内容格式无效');
+  if (choice && (typeof choice !== 'object' || (choice.index != null && choice.index !== 0) ||
+    (reason != null && typeof reason !== 'string') || (choice.delta == null && reason == null))) throw invalid('流式内容格式无效');
+  const content = choice?.delta?.content;
+  if (choice?.delta?.refusal || (content != null && typeof content !== 'string' && !Array.isArray(content))) {
+    throw invalid('流式内容异常');
+  }
+  if (Array.isArray(content) && content.some(part => typeof part?.text !== 'string')) throw invalid('流式内容片段无效');
   const value = Array.isArray(content)
     ? content.map(part => part?.text ?? '').join('')
     : typeof content === 'string' ? content : '';
-  return { done: false, content: value };
+  return { done: false, content: value, finish_reason: reason };
 }
 
-async function read_lines(response, handle, on_data) {
+async function read_lines(response, handle, pending) {
   const body = response?.body;
   if (typeof body?.getReader !== 'function') {
-    const raw = typeof response?.text === 'function' ? await response.text() : '';
-    on_data?.();
+    const raw = typeof response?.text === 'function' ? await pending.wait(response.text()) : '';
     for (const line of raw.split('\n')) {
       if (handle(line)) return;
     }
     return;
   }
   const reader = body.getReader();
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
   let buffer = '';
-  let stopped = false;
-  while (!stopped) {
-    const chunk = await reader.read();
-    on_data?.();
-    if (chunk.done) {
-      buffer += decoder.decode();
-      break;
-    }
-    buffer += decoder.decode(chunk.value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-    for (const line of lines) {
-      if (handle(line)) {
-        stopped = true;
-        break;
+  try {
+    while (true) {
+      const chunk = await pending.wait(reader.read());
+      buffer += decoder.decode(chunk.value, { stream: !chunk.done });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) if (handle(line)) return;
+      if (chunk.done) {
+        if (buffer) handle(buffer);
+        return;
       }
     }
-  }
-  if (!stopped && buffer) handle(buffer);
-  if (stopped) {
-    try { await reader.cancel(); } catch { return; }
+  } finally {
+    reader.cancel?.()?.catch?.(() => {});
   }
 }
 
 export async function request_stream(fetcher, endpoint, key, path, body, options = {}) {
   const { on_progress } = options ?? {};
-  const idle_timeout_ms = options?.idle_timeout_ms ?? STREAM_IDLE_TIMEOUT_MS;
+  const idle_timeout_ms = options?.content_timeout_ms ?? options?.idle_timeout_ms ?? STREAM_IDLE_TIMEOUT_MS;
   const pending = open_request(fetcher, endpoint, key, path, body, { ...options, idle_timeout_ms });
+  let stream_done = false;
+  let finish_reason = null;
+  let error_type = 'request_failed';
   try {
     const response = await send_request(pending);
-    if (!response.ok) throw new Error(`接口请求失败，HTTP ${response.status}`);
+    error_type = 'interrupted';
     let text = '';
     const handle = line => {
+      if (/^event:\s*error\s*$/i.test(line.trim())) throw response_error('流式接口返回异常', 'invalid_response');
       const piece = stream_line_content(line);
       if (!piece) return false;
-      if (piece.done) return true;
+      if (piece.done) {
+        stream_done = true;
+        return true;
+      }
+      if (finish_reason != null && (piece.content || piece.finish_reason != null)) {
+        throw response_error('结束后仍收到内容或结束原因', 'invalid_response');
+      }
+      finish_reason ??= piece.finish_reason ?? null;
       if (!piece.content) return false;
       text += piece.content;
+      if (piece.content.trim()) pending.touch();
       if (typeof on_progress === 'function') on_progress(text.length);
       return false;
     };
     try {
-      await read_lines(response, handle, () => pending.touch());
-    } catch {
-      throw reason_error(pending.controller.signal.reason) ?? new Error('流式响应读取失败');
+      await read_lines(response, handle, pending);
+    } catch (error) {
+      throw pending.controller.signal.reason ?? (error instanceof TypeError ? new Error('流式响应读取失败') : error);
     }
-    return { choices: [{ message: { content: text } }] };
+    if (finish_reason === 'length') throw response_error('流式响应异常结束：length', 'truncated');
+    if (!stream_done) throw new Error('流式响应缺少结束标志');
+    error_type = 'invalid_response';
+    if (!finish_reason) throw new Error('流式响应缺少结束原因');
+    if (finish_reason !== 'stop') throw new Error(`流式响应异常结束：${finish_reason}`);
+    if (!text.trim()) throw new Error('流式响应内容为空');
+    const result = { stream_done, choices: [{ finish_reason, message: { content: text } }] };
+    if (/^\s*<|^\s*```(?:html)?\s*$/im.test(text)) extract_html(result);
+    return result;
+  } catch (failure) {
+    const error = failure instanceof Error ? failure : new Error('流式响应读取失败');
+    throw Object.assign(error, {
+      stream_done, finish_reason: finish_reason ?? error.finish_reason ?? null,
+      error_type: error.timeout ? 'timeout' : error.error_type ?? error_type
+    });
   } finally {
     pending.close();
   }
@@ -258,16 +310,25 @@ export function completion_body(model, settings) {
 }
 
 export function extract_html(payload) {
-  const content = payload?.choices?.[0]?.message?.content;
+  const choice = payload?.choices?.[0];
+  if (payload?.error || choice?.message?.refusal || payload?.stream_done === false || (payload?.stream_done && !choice?.finish_reason) ||
+    (choice?.finish_reason != null && choice.finish_reason !== 'stop')) throw new Error('响应异常结束');
+  const content = choice?.message?.content;
+  if (Array.isArray(content) && content.some(part => typeof part?.text !== 'string')) throw new Error('响应内容片段无效');
   const text = (Array.isArray(content) ? content.map(part => part?.text ?? '').join('') : typeof content === 'string' ? content : '').trim();
+  let html = text;
   for (const match of text.matchAll(/^\s*```(?:html)?[^\S\n]*\n([\s\S]*?)^\s*```[^\S\n]*$/gim)) {
-    if (/<[a-z][\w:-]*(?:\s|\/?>)/i.test(match[1])) return match[1].trim();
+    if (/<[a-z][\w:-]*(?:\s|\/?>)/i.test(match[1])) {
+      html = match[1].trim();
+      break;
+    }
   }
-  const start = text.search(/<!doctype\s+html\b|<html(?:\s|>)/i);
-  if (start >= 0) {
-    const end = /<\/html\s*>/i.exec(text.slice(start));
-    return text.slice(start, end ? start + end.index + end[0].length : undefined);
+  if (html === text && /^\s*```(?:html)?\s*$/im.test(text)) throw response_error('响应代码块不完整', 'truncated');
+  if (!html.startsWith('<')) {
+    const start = html.search(/<!doctype\s+html\b|<html(?:\s|>)/i);
+    if (start < 0) throw new Error('响应中未找到 HTML');
+    html = html.slice(start);
   }
-  if (/^<[a-z][\w:-]*(?:\s|\/?>)/i.test(text) && text.endsWith('>')) return text;
-  throw new Error('响应中未找到 HTML');
+  if (!complete_html(html)) throw response_error('响应中的 HTML 不完整', 'truncated');
+  return html;
 }
