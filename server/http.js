@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
-import { RequestError } from './tasks.js';
+import { RequestError, log_event } from './tasks.js';
 
 const CONTENT_TYPES = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -48,9 +48,7 @@ async function read_body(request) {
 function page_number(raw, fallback, min, max) {
   if (raw === null) return fallback;
   const value = Number(raw);
-  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < min || value > max) {
-    throw new RequestError('分页参数无效');
-  }
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < min || value > max) return fallback;
   return value;
 }
 
@@ -71,7 +69,14 @@ async function serve_file(response, root, pathname) {
 
 export function create_http_server(tasks, root) {
   return createServer(async (request, response) => {
+    const started = performance.now();
+    let logged_path = '';
+    try { logged_path = new URL(request.url, 'http://localhost').pathname; } catch { logged_path = ''; }
     response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.once('finish', () => log_event('http', '请求完成', {
+      method: request.method, path: logged_path, status: response.statusCode,
+      duration_ms: Math.round(performance.now() - started)
+    }));
     try {
       const { method, headers } = request;
       const { pathname, searchParams: query } = new URL(request.url, 'http://localhost');
@@ -100,13 +105,19 @@ export function create_http_server(tasks, root) {
         if (method === 'GET') {
           const limit = page_number(query.get('limit'), 20, 1, 100);
           const offset = page_number(query.get('offset'), 0, 0, Number.MAX_SAFE_INTEGER);
-          return json(response, 200, { tasks: owner ? tasks.list(owner, limit, offset) : [] });
+          return json(response, 200, owner ? tasks.list(owner, limit, offset) : { tasks: [], total: 0 });
         }
         throw new RequestError('不支持此请求方式', 405);
       }
       const route = /^\/api\/tasks\/([^/]+)(?:\/(cancel|progress|resume)|\/runs\/([^/]+)\/result)?$/.exec(pathname);
       if (!route) throw new RequestError('接口不存在', 404);
       const [, id, action, run_id] = route;
+      if (!action && !run_id && method === 'DELETE') {
+        if (!owner) throw new RequestError('任务不存在', 404);
+        tasks.remove(owner, id);
+        response.writeHead(204);
+        return response.end();
+      }
       const write = action === 'cancel' || action === 'resume';
       if (method !== (write ? 'POST' : 'GET')) throw new RequestError('不支持此请求方式', 405);
       if (!owner) throw new RequestError('任务不存在', 404);

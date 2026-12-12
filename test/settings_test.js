@@ -144,6 +144,9 @@ test('设置持久化与读取', () => {
   const settings = {
     endpoint: 'https://example.com/v1',
     concurrency: 4,
+    single_repeat_count: 1,
+    batch_repeat_count: 1,
+    batch_size: 1,
     prompt: '画一只猫',
     selected_model_ids: ['a', 'b'],
     run_parameters: run_parameters({ context_window: 262144, max_output_tokens: 32768, reasoning_effort: 'high', custom: { temperature: 0.5 } }),
@@ -154,6 +157,9 @@ test('设置持久化与读取', () => {
   assert.equal(stored.version, SETTINGS_VERSION);
   assert.equal('api_key' in stored, false);
   assert.equal('model_parameters' in stored, false);
+  assert.equal(stored.single_repeat_count, 1);
+  assert.equal(stored.batch_repeat_count, 1);
+  assert.equal(stored.batch_size, 1);
   assert.deepEqual(read_settings(storage).settings, settings);
   assert.equal(read_settings(storage).key, '');
 });

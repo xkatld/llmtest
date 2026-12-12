@@ -2,10 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   completion_body, extract_html, normalize_endpoint, read_models, request, request_stream
 } from '../src/core/provider.js';
+import { complete_html } from '../src/core/sanitize.js';
 import { clone_run_parameters, DEFAULT_RUN_PARAMETERS, validate_run_parameters } from '../src/core/settings.js';
 
 const MAX_RUNS = 1000;
 const MAX_CONCURRENCY = 8;
+
+export function log_event(scope, message, fields = {}) {
+  console.log(JSON.stringify({ time: new Date().toISOString(), scope, message, ...fields }));
+}
 
 export class RequestError extends Error {
   constructor(message, status = 400) {
@@ -76,8 +81,10 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
     const { settings, api_key, controller } = task;
     const started = performance.now();
     if (!storage.start(task.id, entry.id)) return;
+    log_event('run', '运行开始', { task_id: task.id, run_id: entry.id, model_id: entry.model_id, batch_index: entry.batch_index });
     let received = 0;
     let last_update = -Infinity;
+    let last_phase = 'waiting';
     let html = null;
     let error = null;
     let error_type = null;
@@ -85,12 +92,14 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
     let finish_reason = null;
     const options = {
       signal: controller.signal,
-      on_progress(size) {
+      on_progress(size, phase) {
         received = size;
+        const current_phase = phase === 'thinking' || phase === 'streaming' ? phase : last_phase;
         const now = performance.now();
-        if (!controller.signal.aborted && now - last_update >= 250) {
-          storage.progress(entry.id, size);
+        if (!controller.signal.aborted && (current_phase !== last_phase || now - last_update >= 250)) {
+          storage.progress(entry.id, size, current_phase);
           last_update = now;
+          last_phase = current_phase;
         }
       }
     };
@@ -98,10 +107,15 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
       const body = completion_body({ id: entry.model_id }, settings);
       const send = body.stream ? request_stream : request;
       const payload = await send(fetcher, settings.endpoint, api_key, 'chat/completions', body, options);
-      if (typeof payload?.stream_done === 'boolean') stream_done = payload.stream_done;
       const reason = payload?.choices?.[0]?.finish_reason;
-      if (typeof reason === 'string') finish_reason = reason;
+      if (body.stream) {
+        stream_done = typeof payload?.stream_done === 'boolean' ? payload.stream_done : true;
+        finish_reason = typeof reason === 'string' ? reason : 'stop';
+      } else if (typeof reason === 'string') {
+        finish_reason = reason;
+      }
       html = extract_html(payload);
+      if (!complete_html(html)) throw Object.assign(new Error('响应中的 HTML 不完整'), { error_type: 'truncated' });
       if (api_key && html.includes(api_key)) {
         html = null;
         throw new Error('响应包含请求密钥，未保存内容');
@@ -118,7 +132,12 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
     if (controller.signal.aborted) return;
     if (api_key && finish_reason?.includes(api_key)) finish_reason = null;
     if (api_key && error?.includes(api_key)) error = '响应包含请求密钥，未保存内容';
-    storage.finish(entry.id, html, error, received, Math.round(performance.now() - started), task.id, stream_done, finish_reason, error_type);
+    const duration_ms = Math.round(performance.now() - started);
+    storage.finish(entry.id, html, error, received, duration_ms, task.id, stream_done, finish_reason, error_type);
+    log_event('run', '运行结束', {
+      task_id: task.id, run_id: entry.id, model_id: entry.model_id,
+      status: error ? 'failed' : 'success', received, duration_ms
+    });
   }
 
   function enqueue(task) {
@@ -136,6 +155,7 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
         queue.delete(task.id);
         task.controller.abort();
         storage.stop(task.id, 'failed', '任务执行中断');
+        log_event('task', '任务中断', { task_id: task.id });
       }
     } finally {
       active -= 1;
@@ -145,17 +165,17 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
     }
   }
 
+  function eligible(task) {
+    return Boolean(task.entries[task.cursor]) && task.active < task.settings.concurrency;
+  }
+
   function drain() {
     while (!closed && active < global_concurrency) {
-      const task = [...queue.values()].find(candidate => {
-        const next = candidate.entries[candidate.cursor];
-        return next && candidate.active < candidate.settings.concurrency &&
-          (!candidate.active || next.batch_index === candidate.entries[candidate.cursor - 1].batch_index);
-      });
+      const task = [...queue.values()].find(eligible);
       if (!task) return;
       queue.delete(task.id);
       queue.set(task.id, task);
-      execute(task, task.entries[task.cursor++]).catch(() => console.error('任务状态保存失败'));
+      execute(task, task.entries[task.cursor++]).catch(() => log_event('task', '任务状态保存失败', { task_id: task.id }));
     }
   }
 
@@ -164,6 +184,7 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
     const entries = storage.resume(owner, id);
     if (!entries.length) return false;
     enqueue({ id, settings, entries, api_key });
+    log_event('task', '任务恢复', { task_id: id, runs: entries.length });
     return true;
   }
 
@@ -188,13 +209,25 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
       const request_hash = fingerprint(task.settings, task.api_key);
       const submission = storage.create(owner, key, request_hash, task, queue.size < 100);
       if (!submission) throw new RequestError('任务队列已满', 429);
+      if (submission.deleted) throw new RequestError('该提交对应的任务已被删除，请重新发起测试', 409);
       if (submission.request_hash !== request_hash) throw new RequestError('幂等键已用于其他请求', 409);
-      if (submission.id === task.id) enqueue(task);
-      else if (submission.status === 'paused') restore(owner, submission.id, task.settings, task.api_key);
+      if (submission.id === task.id) {
+        log_event('task', '任务创建', {
+          task_id: task.id, runs: task.entries.length, concurrency: task.settings.concurrency,
+          batch_size: task.settings.batch_size, stream: task.settings.run_parameters.stream === true
+        });
+        enqueue(task);
+      } else if (submission.status === 'paused') restore(owner, submission.id, task.settings, task.api_key);
       return storage.get(owner, submission.id);
     },
     get: storage.get,
     list: storage.list,
+    remove(owner, id) {
+      const outcome = storage.remove(owner, id);
+      if (outcome === 'missing') throw new RequestError('任务不存在', 404);
+      if (outcome === 'conflict') throw new RequestError('仅可删除已结束的任务', 409);
+      log_event('task', '任务删除', { task_id: id });
+    },
     snapshot: storage.snapshot,
     result: storage.result,
     resume(owner, id, input) {
@@ -215,6 +248,7 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
         storage.stop(id, 'cancelled', '已取消');
         task?.controller.abort();
         queue.delete(id);
+        log_event('task', '任务取消', { task_id: id });
       }
       return storage.get(owner, id);
     },

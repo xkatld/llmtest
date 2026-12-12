@@ -170,6 +170,7 @@ function ParamsStep({
             onChange={event => on_concurrency_change(event.target.value)}
           />
           <FieldError message={concurrency_error} />
+          <p className="text-xs leading-none text-muted-foreground">实际同时运行条数不超过并发数与全局上限 8 的较小值</p>
         </div>
         {Object.entries(COUNT_FIELDS).map(([field, label]) => (
           <div key={field} className="flex flex-col gap-2">
@@ -178,6 +179,9 @@ function ParamsStep({
               value={counts[field]} aria-invalid={plan.field === field}
               onChange={event => on_counts_change({ [field]: event.target.value })} />
             <FieldError message={plan.field === field ? plan.error : ''} />
+            {field === 'batch_size' ? (
+              <p className="text-xs leading-none text-muted-foreground">仅用于把运行条目分组标记，不影响并行度</p>
+            ) : null}
           </div>
         ))}
         <div className="flex flex-col gap-2">
@@ -206,9 +210,9 @@ function ParamsStep({
                 const message = row.touched || submitted ? row_message(row, rows) : '';
                 return (
                   <div key={row.id} className="flex flex-col gap-1">
-                    <div className="flex items-start gap-2">
+                    <div className="flex flex-wrap items-start gap-2">
                       <Input
-                        className="h-9 min-w-0 flex-[1.5]"
+                        className="h-9 min-w-0 flex-[1.5] basis-36"
                         value={row.key}
                         placeholder="参数名"
                         aria-label={`自定义参数 ${index + 1} 键名`}
@@ -216,7 +220,7 @@ function ParamsStep({
                         onChange={event => change_row(row.id, { key: event.target.value })}
                       />
                       <Select value={row.type} onValueChange={next => change_type(row.id, next)}>
-                        <SelectTrigger className="h-9 w-20 shrink-0" aria-label={`自定义参数 ${index + 1} 类型`}>
+                        <SelectTrigger className="h-9 w-full shrink-0 sm:w-24" aria-label={`自定义参数 ${index + 1} 类型`}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -227,7 +231,7 @@ function ParamsStep({
                       </Select>
                       {row.type === 'boolean' ? (
                         <Select value={row.raw === 'false' ? 'false' : 'true'} onValueChange={next => change_row(row.id, { raw: next })}>
-                          <SelectTrigger className="h-9 min-w-0 flex-1" aria-label={`自定义参数 ${index + 1} 值`}>
+                          <SelectTrigger className="h-9 min-w-0 flex-1 basis-32" aria-label={`自定义参数 ${index + 1} 值`}>
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -238,7 +242,7 @@ function ParamsStep({
                         </Select>
                       ) : (
                         <Input
-                          className="h-9 min-w-0 flex-1"
+                          className="h-9 min-w-0 flex-1 basis-32"
                           value={row.raw}
                           placeholder={row.type === 'number' ? '数字' : '字符串'}
                           aria-label={`自定义参数 ${index + 1} 值`}

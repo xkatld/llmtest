@@ -3,11 +3,11 @@ import { cn } from '@/lib/utils';
 import { button_variants } from '@/components/ui/button';
 
 function Pagination({ className, ...props }) {
-  return <nav data-slot="pagination" role="navigation" aria-label="分页" className={cn('mx-auto flex w-full justify-center', className)} {...props} />;
+  return <nav data-slot="pagination" role="navigation" aria-label="分页" className={cn('mx-auto flex w-full max-w-full justify-center overflow-x-auto overscroll-x-contain', className)} {...props} />;
 }
 
 function PaginationContent({ className, ...props }) {
-  return <ul data-slot="pagination-content" className={cn('flex flex-row items-center gap-1', className)} {...props} />;
+  return <ul data-slot="pagination-content" className={cn('flex min-w-max flex-row items-center gap-1', className)} {...props} />;
 }
 
 function PaginationItem({ ...props }) {

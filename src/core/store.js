@@ -1,5 +1,5 @@
 import { cancelled_error, DEFAULT_TIMEOUT_MS, is_cancelled, normalize_endpoint } from './provider.js';
-import { create_task_api, task_number } from './task_api.js';
+import { create_task_api, run_phase, run_started_at, task_number, task_summary, TOMBSTONE_MESSAGE } from './task_api.js';
 import { complete_html } from './sanitize.js';
 import {
   clone_run_parameters, drop_settings, execution_plan, MIN_MASK_KEY_LENGTH, read_settings, read_stored, read_works, validate_run_parameters,
@@ -17,6 +17,7 @@ const ARCHIVE_KEY = 'llmtest.pending_archives.v1';
 const ARCHIVE_CONCURRENCY = 3;
 const UNKNOWN_SUBMISSION = '任务执行状态未知，原任务可能已计费，请先核对任务历史';
 const POLL_INTERVAL_MS = 1000;
+const TASK_PAGE_SIZE = 20;
 const FINAL_STATUSES = new Set(['success', 'completed', 'partial', 'partial_success', 'failed', 'cancelled']);
 
 function result_error(run, stream, summary = false) {
@@ -31,6 +32,13 @@ function result_error(run, stream, summary = false) {
 function create_id() {
   const values = globalThis.crypto.getRandomValues(new Uint32Array(4));
   return Array.from(values, value => value.toString(16).padStart(8, '0')).join('');
+}
+
+function passthrough_run(run) {
+  if (!run || typeof run !== 'object') return run;
+  const received = typeof run.received === 'number' && Number.isFinite(run.received) && run.received > 0
+    ? Math.floor(run.received) : 0;
+  return { ...run, phase: run_phase(run.phase), started_at: run_started_at(run.started_at), received };
 }
 
 export function create_store({ fetcher = globalThis.fetch, storage = () => globalThis.localStorage, timeout_ms = DEFAULT_TIMEOUT_MS } = {}) {
@@ -55,6 +63,12 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
   let history = [];
   let history_loading = false;
   let history_error = '';
+  let task_list = [];
+  let task_total = 0;
+  let task_list_loading = false;
+  let task_list_error = '';
+  let task_jump = null;
+  let list_request_id = 0;
   const result_requests = new Map();
   let settings = restored.settings;
   let key = restored.key;
@@ -128,6 +142,74 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
       history_loading = false;
       publish();
     }
+  }
+
+  async function load_task_list(limit = TASK_PAGE_SIZE, offset = 0) {
+    list_request_id += 1;
+    const request_id = list_request_id;
+    task_list_loading = true;
+    task_list_error = '';
+    publish();
+    try {
+      const result = await api.list(limit, offset);
+      if (request_id !== list_request_id) return;
+      task_list = result.tasks;
+      task_total = result.total;
+    } catch (error) {
+      if (request_id !== list_request_id) return;
+      task_list_error = error.message;
+    } finally {
+      if (request_id === list_request_id) {
+        task_list_loading = false;
+        publish();
+      }
+    }
+  }
+
+  function clear_pending_submission(notice) {
+    pending = null;
+    const saved = write_stored(storage, SUBMISSION_KEY, null);
+    task_notice = saved ? notice : `${notice}，提交记录清除失败`;
+    if (task_error.includes(UNKNOWN_SUBMISSION)) task_error = '';
+    return saved;
+  }
+
+  async function delete_task(value) {
+    const id = task_number(value);
+    if (!id) throw new Error('请输入有效的任务编号');
+    await api.remove(id);
+    task_list = task_list.filter(item => item.id !== id);
+    task_total = Math.max(0, task_total - 1);
+    history = history.filter(item => item.id !== id);
+    if (task_id === id && !busy) reset_task();
+    publish();
+  }
+
+  async function cancel_task(value) {
+    const id = task_number(value);
+    if (!id) throw new Error('请输入有效的任务编号');
+    if (tracking && task_id === id) return cancel();
+    const task = await api.cancel(id);
+    const summary = task_summary(task);
+    task_list = task_list.map(item => (item.id === id ? summary : item));
+    history = history.map(item => (item.id === id ? { ...item, status: task.status } : item));
+    publish();
+    return true;
+  }
+
+  function open_task(value, action = 'view') {
+    const id = task_number(value);
+    if (!id) throw new Error('请输入有效的任务编号');
+    task_jump = { id, action };
+    publish();
+  }
+
+  function take_task_jump() {
+    const jump = task_jump;
+    if (!jump) return null;
+    task_jump = null;
+    publish();
+    return jump;
   }
 
   function wait_for_retry(signal, delay) {
@@ -376,6 +458,19 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
     remember_task();
   }
 
+  function reset_task() {
+    task_id = '';
+    task_status = '';
+    task_settings = null;
+    progress = { total: 0, done: 0 };
+    task_error = '';
+    task_notice = '';
+    runs = [];
+    last_run_model_ids = [];
+    archived = new Set();
+    remember_task();
+  }
+
   function accept_result(run, stream) {
     const error = result_error(run, stream);
     if (error) return { ...run, html: '', status: 'failed', error, invalid_result: true };
@@ -398,11 +493,11 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
       const current = source_id === task_id ? runs.find(item => item.id === run_id) : null;
       if (current && current.status !== 'success' && !current.invalid_result) throw new Error('运行状态已变更');
       if (current?.html) return current;
-      const next = accept_result({
+      const next = accept_result(passthrough_run({
         ...summary, ...current, ...result, id: run_id, model_id: summary.model_id ?? result.model_id,
         status: 'success', invalid_result: false,
         error: result.status && result.status !== 'success' ? '运行失败' : result.error
-      }, stream);
+      }), stream);
       if (current) {
         runs = runs.map(item => item.id === run_id ? next : item);
         update_status();
@@ -438,7 +533,8 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
     task_error = '';
     const pending_count = pending_archives.size;
     const previous = new Map(runs.map(run => [run.id, run]));
-    runs = task.runs.map(item => {
+    runs = task.runs.map(source => {
+      const item = passthrough_run(source);
       if (item.status !== 'success') return { ...item, html: '' };
       const error = result_error(item, task_settings.run_parameters?.stream, true);
       if (error) return { ...item, status: 'failed', html: '', error, invalid_result: true };
@@ -488,6 +584,12 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
       if (is_cancelled(error)) {
         if (submission && pending === submission) task_error = UNKNOWN_SUBMISSION;
         return;
+      }
+      if (submission && pending === submission && error.status === 409 &&
+        (error.tombstone === true || error.message === TOMBSTONE_MESSAGE)) {
+        clear_pending_submission(TOMBSTONE_MESSAGE);
+        publish();
+        throw error;
       }
       if (submission && pending === submission && error.status >= 400 && error.status < 500 &&
         !retrying && !error.retryable && error.status !== 401 && error.status !== 409) {
@@ -633,6 +735,7 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
       task_notice: archive_ids_unsaved && pending_archives.size ? '待归档编号保存失败，刷新后可能需要重新打开原任务' : task_notice,
       pending_archives: pending_archives.size, task_endpoint: task_settings?.endpoint,
       history, history_loading, history_error, reconnecting, cancel_pending, pending_submission: Boolean(pending),
+      task_list, task_total, task_list_loading, task_list_error,
       last_run_model_ids: [...last_run_model_ids],
       has_key: Boolean(key), progress
     }),
@@ -642,6 +745,7 @@ export function create_store({ fetcher = globalThis.fetch, storage = () => globa
     },
     save_settings, fetch_models, start_test, retry_run: rerun_task, restore_task, cancel, clear_key,
     load_history, load_result, retry_submission, resume_task, retry_archives, reconnect: () => wake_retry?.(),
+    load_task_list, delete_task, cancel_task, open_task, take_task_jump,
     remove_work, remove_works, rename_work, clear_works
   };
 }

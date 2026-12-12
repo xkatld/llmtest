@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Copy, Maximize2, RotateCcw, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { WorkPreviewDialog } from '@/components/common/work_preview';
@@ -16,12 +16,48 @@ const STATUS = {
   cancelled: { label: '已取消', variant: 'outline' }
 };
 
+const PHASE_TEXT = {
+  waiting: '等待首段内容',
+  thinking: '正在思考',
+  streaming: '正在输出'
+};
+
+const WAIT_TEXT = '正在等待模型响应';
+const QUEUE_TEXT = '排队中，等待执行';
+
+function use_now(active) {
+  const [now, set_now] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return undefined;
+    set_now(Date.now());
+    const timer = setInterval(() => set_now(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
 function format_duration(duration_ms) {
   return typeof duration_ms === 'number' ? `${(duration_ms / 1000).toFixed(1)} 秒` : '—';
 }
 
+function format_wait(elapsed_ms) {
+  const seconds = Math.max(0, Math.floor(elapsed_ms / 1000));
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`;
+  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
+}
+
+function phase_text(phase) {
+  return PHASE_TEXT[phase] ?? WAIT_TEXT;
+}
+
 function format_received(count) {
   return String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function Spinner() {
+  return <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />;
 }
 
 function IconAction({ label, disabled, on_click, children }) {
@@ -37,13 +73,23 @@ function IconAction({ label, disabled, on_click, children }) {
   );
 }
 
-function RunRow({ run, name, busy, on_retry, on_preview, on_load }) {
+function RunRow({ run, name, now, busy, on_retry, on_preview, on_load }) {
   const [loading, set_loading] = useState(false);
+  const seen_ref = useRef(0);
   const status = STATUS[run.status] ?? { label: run.status, variant: 'outline' };
   const notice = [run.status === 'failed' ? run.error : '', run.notice].filter(Boolean).join('；');
   const retryable = run.status === 'failed' || run.status === 'cancelled';
   const has_duration = typeof run.duration_ms === 'number';
   const duration = format_duration(run.duration_ms);
+  const active = run.status === 'running' || run.status === 'queued';
+  if (active) {
+    if (!seen_ref.current) seen_ref.current = Date.now();
+  } else {
+    seen_ref.current = 0;
+  }
+  const start = typeof run.started_at === 'number' && run.started_at > 0 ? run.started_at : seen_ref.current;
+  const wait_text = active && start ? `已等待 ${format_wait(Math.max(0, now - start))}` : '';
+  const hint = run.status === 'queued' ? QUEUE_TEXT : run.status === 'running' ? phase_text(run.phase) : '';
   const received_text = run.status === 'running' && typeof run.received === 'number'
     ? `已接收 ${format_received(run.received)} 字符`
     : '';
@@ -65,15 +111,12 @@ function RunRow({ run, name, busy, on_retry, on_preview, on_load }) {
 
   return (
     <div className="flex flex-col gap-1 py-2 first:pt-0 last:pb-0">
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="min-w-0 flex-1 basis-40 break-words text-sm font-medium">
           {name}
           {has_duration ? <span className="font-normal tabular-nums text-muted-foreground md:hidden"> · {duration}</span> : null}
         </span>
         <Badge variant={status.variant} className="shrink-0">{loading ? '加载中' : status.label}</Badge>
-        {received_text ? (
-          <span className="hidden shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground min-[380px]:block">{received_text}</span>
-        ) : null}
         <span className="hidden w-16 shrink-0 text-right text-sm tabular-nums text-muted-foreground md:block">
           {duration}
         </span>
@@ -95,11 +138,18 @@ function RunRow({ run, name, busy, on_retry, on_preview, on_load }) {
           ) : null}
         </div>
       </div>
-      {notice || received_text ? (
-        <p className="truncate text-xs leading-none text-muted-foreground md:whitespace-normal">
-          {notice}
-          {received_text ? <span className="min-[380px]:hidden">{notice ? '；' : ''}{received_text}</span> : null}
+      {hint || wait_text ? (
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-none text-muted-foreground">
+          <span className="flex items-center gap-1.5">
+            <Spinner />
+            {hint}
+          </span>
+          {wait_text ? <span className="tabular-nums">{wait_text}</span> : null}
+          {received_text ? <span className="tabular-nums">{received_text}</span> : null}
         </p>
+      ) : null}
+      {notice ? (
+        <p className="break-words text-xs leading-none text-muted-foreground">{notice}</p>
       ) : null}
     </div>
   );
@@ -109,6 +159,8 @@ function RunList({ runs, models, progress, busy, tracking, cancelling, on_retry,
   const [preview, set_preview] = useState(null);
   const percent = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
   const repeated = new Set(runs.filter(run => run.repeat_index > 1).map(run => run.model_id));
+  const active = runs.some(run => run.status === 'running' || run.status === 'queued');
+  const now = use_now(active);
   const name_of = run => {
     const name = models.find(model => model.id === run.model_id)?.name ?? run.model_id;
     return repeated.has(run.model_id) ? `${name} · 第 ${run.repeat_index} 次` : name;
@@ -116,8 +168,8 @@ function RunList({ runs, models, progress, busy, tracking, cancelling, on_retry,
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-3">
-        <Progress className="w-24 md:w-40" value={percent} aria-label="运行进度" />
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+        <Progress className="w-24 min-w-0 md:w-40" value={percent} aria-label="运行进度" />
         <span className="text-sm tabular-nums text-muted-foreground">{progress.done} / {progress.total}</span>
         {tracking ? (
           <Button type="button" variant="destructive" size="sm" className="ml-auto" disabled={cancelling} onClick={on_cancel}>
@@ -135,6 +187,7 @@ function RunList({ runs, models, progress, busy, tracking, cancelling, on_retry,
               key={run.id}
               run={run}
               name={name_of(run)}
+              now={now}
               busy={busy}
               on_retry={on_retry}
               on_load={on_load}
@@ -153,4 +206,4 @@ function RunList({ runs, models, progress, busy, tracking, cancelling, on_retry,
   );
 }
 
-export { RunList };
+export { RunList, use_now, format_wait, phase_text, QUEUE_TEXT, WAIT_TEXT };

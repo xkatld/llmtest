@@ -2,6 +2,8 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+const FINAL_STATUSES = new Set(['success', 'failed', 'partial', 'cancelled']);
+
 export function open_storage(filename) {
   mkdirSync(dirname(filename), { recursive: true });
   const database = new DatabaseSync(filename);
@@ -17,9 +19,13 @@ export function open_storage(filename) {
       id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
       model_id TEXT NOT NULL, repeat_index INTEGER NOT NULL, batch_index INTEGER NOT NULL,
       status TEXT NOT NULL, received INTEGER NOT NULL DEFAULT 0,
-      html TEXT, error TEXT, duration_ms INTEGER, started_at TEXT, finished_at TEXT
+      html TEXT, error TEXT, duration_ms INTEGER, started_at TEXT, finished_at TEXT, phase TEXT
     );
     CREATE INDEX IF NOT EXISTS runs_task ON runs(task_id, status);
+    CREATE TABLE IF NOT EXISTS tombstones (
+      owner TEXT NOT NULL, idempotency_key TEXT NOT NULL, request_hash TEXT, deleted_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS tombstones_submission ON tombstones(owner, idempotency_key);
   `);
 
   function transaction(action) {
@@ -43,6 +49,7 @@ export function open_storage(filename) {
     if (!run_columns.has('stream_done')) database.exec('ALTER TABLE runs ADD COLUMN stream_done INTEGER');
     if (!run_columns.has('finish_reason')) database.exec('ALTER TABLE runs ADD COLUMN finish_reason TEXT');
     if (!run_columns.has('error_type')) database.exec('ALTER TABLE runs ADD COLUMN error_type TEXT');
+    if (!run_columns.has('phase')) database.exec('ALTER TABLE runs ADD COLUMN phase TEXT');
     database.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS tasks_submission ON tasks(owner, idempotency_key);
       CREATE INDEX IF NOT EXISTS tasks_history ON tasks(owner);
@@ -50,17 +57,20 @@ export function open_storage(filename) {
   });
 
   const submission = database.prepare('SELECT id, status, request_hash FROM tasks WHERE owner = ? AND idempotency_key = ?');
+  const tombstone = database.prepare('SELECT request_hash FROM tombstones WHERE owner = ? AND idempotency_key = ?');
+  const insert_tombstone = database.prepare(`INSERT OR REPLACE INTO tombstones(owner, idempotency_key, request_hash, deleted_at)
+    VALUES (?, ?, ?, ?)`);
   const insert_task = database.prepare(`INSERT INTO tasks(id, status, settings, created_at, owner, idempotency_key, request_hash)
     VALUES (?, 'queued', ?, ?, ?, ?, ?)`);
   const insert_run = database.prepare(`INSERT INTO runs(id, task_id, model_id, repeat_index, batch_index, status)
     VALUES (?, ?, ?, ?, ?, 'queued')`);
   const start_task = database.prepare("UPDATE tasks SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ? AND status = 'queued'");
   const unstarted = "status = 'queued' AND started_at IS NULL AND finished_at IS NULL AND received = 0";
-  const start_run = database.prepare(`UPDATE runs SET status = 'running', started_at = ?
+  const start_run = database.prepare(`UPDATE runs SET status = 'running', started_at = ?, received = 0, phase = 'waiting'
     WHERE task_id = ? AND id = ? AND ${unstarted}`);
-  const progress = database.prepare("UPDATE runs SET received = ? WHERE id = ? AND status = 'running'");
+  const progress = database.prepare("UPDATE runs SET received = ?, phase = ? WHERE id = ? AND status = 'running'");
   const finish_run = database.prepare(`UPDATE runs SET status = ?, html = ?, error = ?, received = ?,
-    duration_ms = ?, finished_at = ?, stream_done = ?, finish_reason = ?, error_type = ? WHERE id = ? AND status = 'running'`);
+    duration_ms = ?, finished_at = ?, stream_done = ?, finish_reason = ?, error_type = ?, phase = NULL WHERE id = ? AND status = 'running'`);
   const finish_task = database.prepare(`UPDATE tasks SET status = CASE
       WHEN ? = 'cancelled' THEN 'cancelled'
       WHEN NOT EXISTS (SELECT 1 FROM runs WHERE task_id = tasks.id AND status = 'success') THEN 'failed'
@@ -68,21 +78,28 @@ export function open_storage(filename) {
       ELSE 'success' END, finished_at = ?
     WHERE id = ? AND status IN ('queued', 'running', 'paused')
       AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = tasks.id AND status IN ('queued', 'running'))`);
-  const stop_runs = database.prepare(`UPDATE runs SET status = ?, error = ?, finished_at = ?
+  const stop_runs = database.prepare(`UPDATE runs SET status = ?, error = ?, finished_at = ?, phase = NULL
     WHERE task_id = ? AND status IN ('queued', 'running')`);
   const summary = `tasks.id, status, created_at, started_at, finished_at,
     (SELECT count(*) FROM runs WHERE task_id = tasks.id) AS total,
     (SELECT count(*) FROM runs WHERE task_id = tasks.id AND status NOT IN ('queued', 'running')) AS done,
     (SELECT count(*) FROM runs WHERE task_id = tasks.id AND status = 'success') AS success,
-    (SELECT count(*) FROM runs WHERE task_id = tasks.id AND status = 'failed') AS failed FROM tasks`;
-  const list = database.prepare(`SELECT ${summary} WHERE owner = ? ORDER BY tasks.rowid DESC LIMIT ? OFFSET ?`);
+    (SELECT count(*) FROM runs WHERE task_id = tasks.id AND status = 'failed') AS failed,
+    (SELECT count(*) FROM runs WHERE task_id = tasks.id AND status = 'cancelled') AS cancelled,
+    (SELECT count(DISTINCT model_id) FROM runs WHERE task_id = tasks.id) AS model_count FROM tasks`;
+  const list = database.prepare(`SELECT ${summary} WHERE owner = ?
+    ORDER BY tasks.created_at DESC, tasks.rowid DESC LIMIT ? OFFSET ?`);
+  const count_tasks = database.prepare('SELECT count(*) AS total FROM tasks WHERE owner = ?');
+  const removable = database.prepare('SELECT status, idempotency_key, request_hash FROM tasks WHERE owner = ? AND id = ?');
+  const delete_runs = database.prepare('DELETE FROM runs WHERE task_id = ?');
+  const delete_task = database.prepare('DELETE FROM tasks WHERE owner = ? AND id = ?');
   const detail = database.prepare(`SELECT settings, ${summary} WHERE owner = ? AND tasks.id = ?`);
   const snapshot = database.prepare(`SELECT ${summary} WHERE owner = ? AND tasks.id = ?`);
   const runs = database.prepare('SELECT * FROM runs WHERE task_id = ? ORDER BY rowid');
   const result = database.prepare(`SELECT runs.* FROM runs JOIN tasks ON tasks.id = runs.task_id
     WHERE tasks.owner = ? AND tasks.id = ? AND runs.id = ?`);
   const run_progress = database.prepare(`SELECT id, model_id, repeat_index, batch_index, status, received, duration_ms,
-    started_at, finished_at, stream_done, finish_reason, error_type FROM runs WHERE task_id = ? ORDER BY rowid`);
+    started_at, finished_at, stream_done, finish_reason, error_type, phase FROM runs WHERE task_id = ? ORDER BY rowid`);
   const resume_info = database.prepare('SELECT status, settings, request_hash FROM tasks WHERE owner = ? AND id = ?');
   const pending = database.prepare(`SELECT id, model_id, repeat_index, batch_index FROM runs
     WHERE task_id = ? AND ${unstarted} ORDER BY rowid`);
@@ -101,7 +118,7 @@ export function open_storage(filename) {
     return transaction(() => {
       const now = new Date().toISOString();
       const interrupted = database.prepare(`UPDATE runs SET status = 'failed', error = '服务中断，请求结果未知，未重试',
-        finished_at = ? WHERE task_id = ? AND status IN ('running', 'queued') AND NOT (${unstarted})`);
+        finished_at = ?, phase = NULL WHERE task_id = ? AND status IN ('running', 'queued') AND NOT (${unstarted})`);
       const pause = database.prepare("UPDATE tasks SET status = 'paused' WHERE id = ? AND status IN ('queued', 'running')");
       const candidates = database.prepare(`SELECT id, owner, settings, request_hash FROM tasks
         WHERE status IN ('queued', 'running', 'paused') ORDER BY rowid`).all();
@@ -117,12 +134,18 @@ export function open_storage(filename) {
     });
   }
 
-  function describe({ total, done, success, failed, ...task }) {
-    return { ...task, progress: { total, done, success, failed } };
+  function describe({ total, done, success, failed, cancelled, ...task }) {
+    return {
+      ...task, success, failed, cancelled,
+      progress: { total, done, success, failed, cancelled }
+    };
   }
 
   function describe_run(run) {
     if (run.stream_done != null) run.stream_done = Boolean(run.stream_done);
+    const started_at = run.started_at ? Date.parse(run.started_at) : null;
+    run.started_at = Number.isFinite(started_at) ? started_at : null;
+    run.phase = run.phase ?? null;
     return run;
   }
 
@@ -139,6 +162,8 @@ export function open_storage(filename) {
       return transaction(() => {
         const existing = submission.get(owner, key);
         if (existing) return existing;
+        const deleted = tombstone.get(owner, key);
+        if (deleted) return { deleted: true, request_hash: deleted.request_hash };
         if (!has_capacity) return null;
         insert_task.run(id, JSON.stringify(settings), new Date().toISOString(), owner, key, request_hash);
         for (const entry of entries) {
@@ -147,7 +172,25 @@ export function open_storage(filename) {
         return { id, status: 'queued', request_hash };
       });
     },
-    list: (owner, limit, offset) => list.all(owner, limit, offset).map(describe),
+    list(owner, limit, offset) {
+      return transaction(() => ({
+        tasks: list.all(owner, limit, offset).map(describe),
+        total: count_tasks.get(owner).total
+      }));
+    },
+    remove(owner, id) {
+      return transaction(() => {
+        const task = removable.get(owner, id);
+        if (!task) return 'missing';
+        if (!FINAL_STATUSES.has(task.status)) return 'conflict';
+        delete_runs.run(id);
+        if (task.idempotency_key) {
+          insert_tombstone.run(owner, task.idempotency_key, task.request_hash, new Date().toISOString());
+        }
+        delete_task.run(owner, id);
+        return 'deleted';
+      });
+    },
     get(owner, id) {
       const task = detail.get(owner, id);
       if (!task) return null;
@@ -170,7 +213,7 @@ export function open_storage(filename) {
         return true;
       });
     },
-    progress: (id, received) => progress.run(received, id),
+    progress: (id, received, phase) => progress.run(received, phase ?? null, id),
     finish(id, html, error, received, duration_ms, task_id, stream_done = null, finish_reason = null, error_type = null) {
       const now = new Date().toISOString();
       if (stream_done != null && (!stream_done || finish_reason !== 'stop' || !html || error)) {

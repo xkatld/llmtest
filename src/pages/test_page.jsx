@@ -121,7 +121,7 @@ function TaskHistory({ state, on_load, on_restore }) {
 
 function TestPage() {
   const { state, save_settings, fetch_models, start_test, retry_run, restore_task, cancel, clear_key,
-    load_history, load_result, retry_submission, resume_task, retry_archives, reconnect } = use_store();
+    load_history, load_result, retry_submission, resume_task, retry_archives, reconnect, take_task_jump } = use_store();
   const [draft, set_draft] = useState(() => to_draft(state.settings));
   const [step, set_step] = useState(state.task_id ? 'result' : 'connect');
   const [visited, set_visited] = useState(state.task_id ? ['connect', 'result'] : ['connect']);
@@ -138,10 +138,20 @@ function TestPage() {
   }, [load_history]);
 
   useEffect(() => {
-    const id = initial_task.current;
+    const jump = take_task_jump();
+    const id = jump?.id || initial_task.current;
     initial_task.current = '';
-    if (id) restore_task(id).catch(error => toast.error(error.message));
-  }, [restore_task]);
+    if (!id) return;
+    go('result');
+    (async () => {
+      try {
+        await restore_task(id);
+        if (jump?.action === 'rerun') await retry_run();
+      } catch (error) {
+        toast.error(error.message);
+      }
+    })();
+  }, [restore_task, retry_run, take_task_jump]);
 
   const update = patch => set_draft(current => ({ ...current, ...patch }));
 
@@ -396,6 +406,7 @@ function TestPage() {
           task_notice={state.task_notice}
           tracking={state.tracking}
           cancelling={state.cancelling}
+          pending_submission={state.pending_submission}
           runs={state.runs}
           models={state.models}
           progress={state.progress}

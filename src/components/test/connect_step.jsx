@@ -68,7 +68,7 @@ function ConnectStep({
               placeholder={has_key ? '已保存密钥，留空则沿用' : '填写接口密钥'}
               autoComplete="off"
               spellCheck={false}
-              className={show_clear ? 'pr-28' : 'pr-10'}
+              className="pr-28"
               onChange={event => on_change({ api_key: event.target.value })}
             />
             <div className="absolute inset-y-0 right-1 flex items-center gap-0.5">

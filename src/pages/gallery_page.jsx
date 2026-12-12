@@ -180,7 +180,7 @@ function GalleryPage() {
   };
 
   return (
-    <div className={cn('flex flex-col gap-4', selecting && 'pb-16 md:pb-0')}>
+    <div className={cn('flex flex-col gap-4', selecting && 'pb-28 md:pb-0')}>
       <GalleryToolbar
         total={works.length}
         filtered_total={filtered.length}

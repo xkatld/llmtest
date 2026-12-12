@@ -42,7 +42,7 @@ function Stepper({ steps, current, visited = [], onChange, className }) {
             </button>
             <span
               className={cn(
-                'max-w-full truncate text-xs leading-none md:text-sm',
+                'max-w-full break-words text-center text-xs leading-tight md:text-sm',
                 active ? 'font-medium text-foreground' : 'text-muted-foreground'
               )}
             >
