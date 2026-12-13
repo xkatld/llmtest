@@ -3,6 +3,8 @@
 @source "../main.jsx";
 @source "../pages/**/*.jsx";
 @source "../components/**/*.jsx";
+@import "./game.css";
+
 @source "../lib/**/*.js";
 
 @custom-variant dark (&:is(.dark *));
