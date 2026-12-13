@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { Inbox, RefreshCw } from 'lucide-react';
+import { FlaskConical, RefreshCw, SatelliteDish, WifiOff } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { use_store } from '@/core/use_store';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/gallery/confirm_dialog';
-import { GalleryEmpty } from '@/components/gallery/gallery_empty';
 import { TaskRow } from '@/components/tasks/task_row';
 import { is_final } from '@/components/tasks/task_status';
+import '@/styles/tasks.css';
 import {
   Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious
 } from '@/components/ui/pagination';
@@ -53,6 +53,7 @@ function TasksPage() {
 
   const go_page = next_page => event => {
     event.preventDefault();
+    event.currentTarget.closest('main')?.scrollTo(0, 0);
     set_page(Math.min(total_pages, Math.max(1, next_page)));
   };
 
@@ -98,40 +99,36 @@ function TasksPage() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex shrink-0 items-baseline gap-2">
-          <h1 className="text-xl font-semibold tracking-tight">任务管理</h1>
-          <span className="text-sm text-muted-foreground">共 {total} 条</span>
+    <div className="task-feed">
+      <div className="task-toolbar">
+        <div>
+          <h2>本次会话 <span>{total}</span></h2>
+          {has_active && <small role="status">每 3 秒刷新</small>}
         </div>
-        <Button type="button" variant="outline" className="w-full sm:w-auto"
-          disabled={loading} onClick={refresh}>
-          <RefreshCw />刷新
+        <Button type="button" variant="ghost" size="icon" className="size-11" title="刷新任务" aria-label="刷新任务" disabled={loading} onClick={refresh}>
+          <RefreshCw className={cn(loading && 'animate-spin')} />
         </Button>
       </div>
 
       {state.task_list_error ? (
-        <p className="text-sm text-destructive" role="alert">任务列表：{state.task_list_error}</p>
-      ) : null}
-
-      {has_active ? (
-        <p className="text-xs leading-none text-muted-foreground" role="status">当前页有未结束的任务，每 3 秒自动刷新</p>
+        <p className="task-feed-error" role="alert"><WifiOff size={18} />{state.task_list_error}</p>
       ) : null}
 
       {tasks.length === 0 ? (
         loading ? (
-          <p className="text-sm text-muted-foreground">正在获取任务列表</p>
-        ) : (
-          <GalleryEmpty
-            icon={Inbox}
-            text="当前会话还没有任务，先跑一次模型测试吧"
-            action_label="去测试"
-            on_action={() => { window.location.hash = 'test'; }}
-          />
+          <p role="status" className="text-sm text-muted-foreground">正在获取任务列表</p>
+        ) : !state.task_list_error && (
+          <div className="task-empty">
+            <SatelliteDish aria-hidden="true" size={62} strokeWidth={1.35} />
+            <h3>还没有任务</h3>
+            <Button type="button" className="h-11 px-6" onClick={() => { window.location.hash = 'test'; }}>
+              <FlaskConical />新建实验
+            </Button>
+          </div>
         )
       ) : (
         <>
-          <div className="flex flex-col divide-y">
+          <div className="task-stream">
             {tasks.map(task => (
               <TaskRow
                 key={task.id}

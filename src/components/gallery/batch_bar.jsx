@@ -1,21 +1,20 @@
-import { Download, Trash2 } from 'lucide-react';
+import { Download, Square, SquareCheck, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
-function BatchBar({ count, on_export, on_delete }) {
+function BatchBar({ count, page_selected, page_empty, on_toggle_page, on_export, on_delete }) {
   const disabled = count === 0;
   return (
-    <div className="fixed inset-x-0 bottom-14 z-30 flex flex-wrap items-center justify-between gap-2 border-t bg-background/95 px-3 py-2 backdrop-blur sm:px-4 md:sticky md:inset-x-auto md:top-0 md:bottom-auto md:z-20 md:rounded-lg md:border md:px-4 md:py-3 md:shadow-card">
-      <span className="min-w-0 text-sm font-medium">已选 {count} 件</span>
-      <div className="flex shrink-0 items-center gap-2">
-        <Button variant="outline" size="sm" disabled={disabled} onClick={on_export}>
-          <Download />
-          导出所选
-        </Button>
-        <Button variant="destructive" size="sm" disabled={disabled} onClick={on_delete}>
-          <Trash2 />
-          删除所选
-        </Button>
-      </div>
+    <div className="archive-batch" role="group" aria-label="批量操作">
+      <Button variant="ghost" aria-pressed={page_selected} disabled={page_empty} onClick={on_toggle_page}>
+        {page_selected ? <SquareCheck /> : <Square />}全选本页
+      </Button>
+      <span className="mr-auto" role="status">已选 {count} 件</span>
+      <Button variant="ghost" aria-label="导出所选" disabled={disabled} onClick={on_export}>
+        <Download />导出
+      </Button>
+      <Button variant="ghost" className="text-destructive hover:text-destructive" aria-label="删除所选" disabled={disabled} onClick={on_delete}>
+        <Trash2 />删除
+      </Button>
     </div>
   );
 }

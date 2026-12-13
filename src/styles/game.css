@@ -1,554 +1,224 @@
-#root {
-  min-height: 100dvh;
-}
-
 .game-app {
-  position: relative;
-  min-height: 100dvh;
-  overflow: hidden;
-  color: #eef6ff;
-  background: #06101f;
-  isolation: isolate;
-}
-
-.game-world {
+  --edge: max(22px, env(safe-area-inset-bottom));
+  --panel: linear-gradient(165deg, #213c5af5, #0a1b36ef);
+  --rim: 1px solid #d8f7ff82;
+  --relief: inset 0 1px 0 #ecfeff38, 0 3px 0 #10213bbb, 0 6px 20px #0a264a38;
   position: fixed;
   inset: 0;
-  z-index: 0;
-  cursor: grab;
-  touch-action: none;
+  isolation: isolate;
+  overflow: hidden;
+  background: #164875;
+  color: white;
 }
 
-.game-world:active {
-  cursor: grabbing;
-}
-
-.game-world canvas {
-  display: block;
+.game-world, .game-surface, .game-surface canvas, .game-labels {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
 }
 
-.game-hud-top,
-.game-hud-left,
-.game-hud-right,
-.game-hotbar,
-.game-terminal {
-  position: fixed;
-  z-index: 3;
+.game-surface canvas { cursor: grab; touch-action: none; }
+.game-surface canvas:active { cursor: grabbing; }
+.game-labels, .game-hud-top, .touch-controls { pointer-events: none; }
+.game-labels, .game-hud-top, .game-hotbar, .touch-controls, .mini-map { user-select: none; -webkit-user-select: none; }
+.game-app button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.game-app button:disabled { cursor: default; }
+.game-app button:focus-visible { outline: 3px solid #ffc554; outline-offset: 2px; }
+.game-app [hidden] { display: none; }
+.game-offline { position: absolute; inset: 40% 12% auto; text-align: center; }
+
+.game-brand, .game-tools button, .hotbar-button, .station-label, .mini-map {
+  background: var(--panel);
+  border: var(--rim);
+  box-shadow: var(--relief);
 }
 
-.game-hud-top {
+.station-label {
+  pointer-events: auto;
+  position: absolute;
   top: 0;
   left: 0;
-  right: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1.5rem;
-  padding: 1.15rem 1.5rem;
-  background: linear-gradient(180deg, rgba(3, 11, 24, 0.92), rgba(3, 11, 24, 0));
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 18px;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  border-color: var(--tint);
+  box-shadow: 0 3px 8px #0a264a40;
 }
-
-.game-brand,
-.game-status-strip,
-.pilot-card,
-.mission-card-head,
-.mini-map-label,
-.coordinates,
-.hotbar-button,
-.game-terminal-bar {
-  display: flex;
-  align-items: center;
-}
-
-.game-brand {
-  gap: 0.75rem;
-}
-
-.game-brand-mark {
-  display: grid;
-  width: 2.5rem;
-  height: 2.5rem;
-  place-items: center;
-  border: 1px solid rgba(101, 226, 207, 0.65);
-  border-radius: 0.7rem;
-  color: #65e2cf;
-  background: rgba(11, 45, 64, 0.72);
-  box-shadow: 0 0 24px rgba(80, 218, 198, 0.2);
-}
-
-.game-brand-mark svg {
-  width: 1.25rem;
-}
-
-.game-brand strong,
-.game-brand small,
-.pilot-card strong,
-.pilot-card small,
-.mission-card strong,
-.mission-card small {
-  display: block;
-}
-
-.game-brand strong {
-  font-size: 0.9rem;
-  letter-spacing: 0.08em;
-}
-
-.game-brand small {
-  margin-top: 0.15rem;
-  color: #7591ae;
-  font-size: 0.58rem;
-  letter-spacing: 0.14em;
-}
-
-.game-status-strip {
-  gap: 1rem;
-  color: #9db5cf;
-  font-size: 0.7rem;
-}
-
-.game-status-strip > span,
-.mission-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.game-status-strip svg,
-.mini-map-label svg,
-.coordinates svg {
-  width: 0.9rem;
-  height: 0.9rem;
-}
-
-.hud-icon-button {
-  display: grid;
-  width: 2rem;
-  height: 2rem;
-  place-items: center;
-  border: 1px solid rgba(144, 173, 203, 0.35);
-  border-radius: 0.45rem;
-  color: #c4d5e6;
-  background: rgba(8, 26, 45, 0.56);
-  transition: 160ms ease;
-}
-
-.hud-icon-button:hover,
-.hotbar-button:hover {
-  border-color: #5ee1cf;
-  color: #71e8d6;
-  background: rgba(25, 79, 90, 0.55);
-}
-
-.hud-icon-button svg {
-  width: 0.95rem;
-}
-
-.status-dot {
-  display: inline-block;
-  width: 0.42rem;
-  height: 0.42rem;
-  border-radius: 999px;
-  background: #57e7bb;
-  box-shadow: 0 0 10px #57e7bb;
-}
-
-.game-hud-left {
-  top: 6.6rem;
-  left: 1.5rem;
-  width: min(17rem, calc(100vw - 3rem));
-}
-
-.pilot-card,
-.mission-card,
-.mini-map,
-.coordinates {
-  border: 1px solid rgba(126, 163, 196, 0.28);
-  background: rgba(4, 20, 38, 0.68);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.16);
-  backdrop-filter: blur(14px);
-}
-
-.pilot-card {
-  gap: 0.65rem;
-  padding: 0.65rem;
-  border-radius: 0.65rem;
-}
-
-.pilot-avatar {
-  display: grid;
-  width: 2.2rem;
-  height: 2.2rem;
-  flex: 0 0 auto;
-  place-items: center;
-  border: 1px solid #5ee1cf;
-  border-radius: 50%;
-  color: #06101f;
-  background: #5ee1cf;
-  font-size: 0.7rem;
-  font-weight: 800;
-}
-
-.pilot-card strong {
-  font-size: 0.78rem;
-}
-
-.pilot-card small,
-.mission-card small {
-  margin-top: 0.16rem;
-  color: #7e9ab6;
-  font-size: 0.64rem;
-}
-
-.pilot-level {
-  margin-left: auto;
-  align-self: flex-start;
-  color: #5ee1cf;
-  font-size: 0.58rem;
-  font-weight: 800;
-}
-
-.mission-card {
-  margin-top: 0.65rem;
-  padding: 0.75rem;
-  border-radius: 0.65rem;
-}
-
-.mission-card-head {
-  justify-content: space-between;
-  color: #83a1be;
-  font-size: 0.62rem;
-  text-transform: uppercase;
-}
-
-.mission-live {
-  color: #57e7bb;
-  font-size: 0.55rem;
-}
-
-.mission-card strong {
-  margin-top: 0.6rem;
-  color: #e6f3ff;
-  font-size: 0.74rem;
-  line-height: 1.45;
-}
-
-.mission-progress {
-  height: 0.25rem;
-  margin-top: 0.7rem;
-  overflow: hidden;
-  border-radius: 99px;
-  background: rgba(137, 178, 208, 0.18);
-}
-
-.mission-progress span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: #5ee1cf;
-  box-shadow: 0 0 12px #5ee1cf;
-}
-
-.game-hud-right {
-  top: 6.6rem;
-  right: 1.5rem;
-  width: 10rem;
-}
-
-.mini-map {
-  height: 9rem;
-  padding: 0.55rem;
-  border-radius: 0.65rem;
-}
-
-.mini-map-grid {
-  position: relative;
-  height: 6.9rem;
-  overflow: hidden;
-  border: 1px solid rgba(101, 226, 207, 0.2);
-  background-color: rgba(21, 58, 72, 0.45);
-  background-image: linear-gradient(rgba(101, 226, 207, 0.1) 1px, transparent 1px), linear-gradient(90deg, rgba(101, 226, 207, 0.1) 1px, transparent 1px);
-  background-size: 1.35rem 1.35rem;
-}
-
-.mini-map-grid::before,
-.mini-map-grid::after {
-  position: absolute;
+.station-label::before {
   content: '';
-  background: rgba(98, 223, 208, 0.42);
+  background: var(--tint);
+  box-shadow: 0 0 9px var(--tint);
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
 }
-
-.mini-map-grid::before {
-  top: 50%;
-  left: 8%;
-  width: 84%;
-  height: 2px;
-  transform: rotate(-28deg);
-}
-
-.mini-map-grid::after {
-  top: 13%;
-  left: 50%;
-  width: 2px;
-  height: 74%;
-  transform: rotate(32deg);
-}
-
-.map-player,
-.map-node {
+.station-label::after {
+  content: '';
   position: absolute;
-  z-index: 1;
-  display: block;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 6px solid transparent;
+  border-top: 8px solid var(--tint);
+}
+.station-label.nearby, .station-label:hover { background: #102345; box-shadow: 0 0 16px var(--tint); }
+
+.game-hud-top {
+  position: absolute;
+  top: max(22px, env(safe-area-inset-top));
+  inset-inline: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.game-brand, .game-tools, .hotbar-button { display: flex; align-items: center; }
+.game-brand {
+  border-radius: 32px;
+  gap: 11px;
+  padding: 7px 22px 7px 8px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.game-brand svg {
+  width: 44px;
+  height: 44px;
+  padding: 7px;
+  color: #062d4c;
+  border-radius: 50%;
+  background: linear-gradient(155deg,#b5ffea,#48ded0 64%,#36b7de);
+  border: 1px solid #cbfffc;
+}
+.game-brand strong { display: block; font-size: 17px; }
+.game-brand small { font-size: 12px; color: #a9d9ec; }
+.game-tools { gap: 10px; }
+.game-tools button, .touch-controls button {
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
 }
-
-.map-player {
-  top: 47%;
-  left: 48%;
-  width: 0.65rem;
-  height: 0.65rem;
-  border: 2px solid #062231;
-  background: #65e2cf;
-  box-shadow: 0 0 14px #65e2cf;
-}
-
-.map-node {
-  width: 0.4rem;
-  height: 0.4rem;
-  background: #8ab6df;
-  box-shadow: 0 0 8px #8ab6df;
-}
-
-.map-node-left { top: 34%; left: 21%; }
-.map-node-center { top: 18%; left: 54%; }
-.map-node-right { top: 57%; right: 18%; }
-
-.mini-map-label {
-  gap: 0.35rem;
-  margin-top: 0.55rem;
-  color: #83a1be;
-  font-size: 0.61rem;
-}
-
-.coordinates {
-  gap: 0.35rem;
-  margin-top: 0.55rem;
-  padding: 0.5rem 0.6rem;
-  border-radius: 0.45rem;
-  color: #7e9ab6;
-  font-size: 0.55rem;
-  letter-spacing: 0.06em;
-}
+.game-tools svg { width: 21px; height: 21px; }
+.game-tools button, .hotbar-button, .touch-controls button { transition: translate 150ms, box-shadow 150ms, border-color 150ms; }
+.game-tools button:hover, .game-tools button[aria-pressed=true] { color: #83ffe9; border-color: currentColor; }
+.mini-map { position: absolute; right: 26px; top: 100px; width: 158px; padding: 6px; border-radius: 50%; }
 
 .game-hotbar {
-  bottom: 1.4rem;
+  position: absolute;
+  bottom: var(--edge);
   left: 50%;
-  gap: 0.4rem;
-  padding: 0.4rem;
-  border: 1px solid rgba(126, 163, 196, 0.32);
-  border-radius: 0.8rem;
-  background: rgba(3, 14, 28, 0.78);
-  box-shadow: 0 12px 38px rgba(0, 0, 0, 0.3);
-  backdrop-filter: blur(16px);
   transform: translateX(-50%);
+  width: min(540px, 93%);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
 }
-
 .hotbar-button {
-  gap: 0.4rem;
-  min-width: 7rem;
   justify-content: center;
-  padding: 0.65rem 0.75rem;
-  border: 1px solid transparent;
-  border-radius: 0.5rem;
-  color: #aac0d5;
-  background: transparent;
-  font-size: 0.7rem;
-  transition: 160ms ease;
+  gap: 12px;
+  position: relative;
+  height: 64px;
+  padding: 0 12px;
+  border-radius: 18px;
+  border-color: color-mix(in srgb, var(--tint) 60%, white);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tint) 25%, #122441), #102440 75%);
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
 }
-
 .hotbar-button svg {
-  width: 1rem;
-  height: 1rem;
+  flex: none;
+  color: var(--tint);
+  width: 27px;
+  height: 27px;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--tint) 42%, transparent));
+}
+.hotbar-button::after {
+  content: '';
+  position: absolute;
+  height: 3px;
+  bottom: 0;
+  width: 30%;
+  background: var(--tint);
+  box-shadow: 0 -1px 12px var(--tint);
+  border-radius: 5px;
+}
+.hotbar-button[aria-pressed=true] { background: var(--tint); color: #10213b; }
+.hotbar-button[aria-pressed=true] svg { color: inherit; }
+@media (hover: hover) {
+  .hotbar-button:hover { translate: 0 -4px; box-shadow: var(--relief), 0 0 20px color-mix(in srgb, var(--tint) 65%, transparent); }
+}
+.game-tools button:active, .hotbar-button:active, .touch-controls button:active { translate: 0 3px; box-shadow: inset 0 2px 10px #0005; }
+.touch-controls { display: none; }
+@media (any-pointer: coarse) {
+  .touch-controls {
+    position: absolute;
+    bottom: calc(var(--edge) + 91px);
+    inset-inline: 6%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .flight-stick, .touch-controls button {
+    pointer-events: auto;
+    border: 2px solid #ffffffa8;
+    box-shadow: 0 2px 7px #0a305e30, inset 0 1px 8px #08285954;
+    border-radius: 50%;
+    background: #08264d55;
+    touch-action: none;
+    display: grid;
+    place-items: center;
+  }
+  .flight-stick { width: 92px; height: 92px; }
+  .flight-stick i {
+    background: linear-gradient(#ffffffdf,#bae4edb5);
+    border: 1px solid white;
+    border-radius: 50%;
+    box-shadow: 0 3px 6px #11234954;
+    width: 48%;
+    height: 48%;
+    translate: var(--dx, 0) var(--dz, 0);
+  }
+  .touch-controls button { width: 62px; height: 62px; background: #0b315783; }
+  .touch-controls svg { width: 27px; height: 27px; }
 }
 
-.hotbar-button.is-active {
-  border-color: rgba(94, 225, 207, 0.55);
-  color: #75ebd9;
-  background: rgba(36, 108, 111, 0.45);
+@media (max-width: 600px), (max-height: 520px) {
+  .game-app { --edge: max(15px, env(safe-area-inset-bottom)); }
+  .game-hud-top { top: max(12px, env(safe-area-inset-top)); inset-inline: 12px; }
+  .game-brand { gap: 6px; padding: 5px 13px 5px 5px; }
+  .game-brand strong { font-size: 14px; }
+  .game-brand small { display: block; font-size: 10px; max-width: 84px; overflow: hidden; text-overflow: ellipsis; }
+  .game-brand svg { width: 34px; height: 34px; padding: 5px; }
+  .game-tools { gap: 6px; }
+  .game-tools button { width: 40px; height: 40px; }
+  .game-tools svg { width: 18px; height: 18px; }
+  .mini-map { right: 12px; top: 73px; width: 116px; }
+  .station-label { font-size: 12px; gap: 6px; height: 28px; padding-inline: 9px; }
+  .station-label::before { width: 6px; height: 6px; }
+  .game-hotbar { gap: 8px; }
+  .hotbar-button { height: 68px; padding: 0; flex-direction: column; gap: 4px; font-size: 13px; border-radius: 14px; }
+  .hotbar-button svg { width: 23px; height: 23px; }
 }
-
-.hotbar-close {
-  min-width: auto;
-  border-left: 1px solid rgba(126, 163, 196, 0.25);
-  border-radius: 0;
+@media (max-width: 360px) {
+  .game-brand svg { display: none; }
+  .game-brand { padding-inline: 12px; }
+  .game-tools { gap: 4px; }
 }
-
-.game-terminal {
-  top: 5.6rem;
-  right: 1.5rem;
-  bottom: 5.9rem;
-  left: 20rem;
-  overflow: hidden;
-  border: 1px solid rgba(102, 226, 207, 0.48);
-  border-radius: 0.8rem;
-  background: rgba(241, 247, 252, 0.96);
-  color: #142940;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.38), 0 0 0 9999px rgba(1, 10, 20, 0.2);
-  animation: terminal-in 180ms ease-out both;
-}
-
-.dark .game-terminal {
-  background: rgba(7, 18, 33, 0.96);
-  color: #e8f3ff;
-}
-
-.game-terminal-bar {
-  height: 2.7rem;
-  justify-content: space-between;
-  padding: 0 1rem;
-  border-bottom: 1px solid rgba(112, 158, 190, 0.24);
-  color: #6385a2;
-  background: rgba(125, 166, 191, 0.1);
-  font-size: 0.62rem;
-  letter-spacing: 0.08em;
-}
-
-.game-terminal-bar span {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-}
-
-.game-terminal-bar i {
-  width: 0.42rem;
-  height: 0.42rem;
-  border-radius: 50%;
-  background: #f2b66d;
-}
-
-.game-terminal-bar i:first-child { background: #ef7d80; }
-.game-terminal-bar i:nth-child(2) { background: #f2d079; }
-
-.game-terminal-bar button {
-  color: #3b7197;
-  font-size: 0.7rem;
-}
-
-.dark .game-terminal-bar button {
-  color: #7fd8dd;
-}
-
-.game-terminal-content {
-  height: calc(100% - 2.7rem);
-  overflow: auto;
-  padding: 1.1rem 1.25rem 1.75rem;
-}
-
-.game-terminal-content > div {
-  max-width: 72rem;
-  margin: 0 auto;
-}
-
-@keyframes terminal-in {
-  from { opacity: 0; transform: translateY(0.5rem) scale(0.985); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-@media (max-width: 780px) {
-  .game-hud-top {
-    padding: 0.85rem 0.8rem;
-  }
-
-  .game-status-strip > span {
-    display: none;
-  }
-
-  .game-hud-left {
-    top: 5.3rem;
-    left: 0.8rem;
-    width: 13rem;
-  }
-
-  .mission-card {
-    display: none;
-  }
-
-  .game-hud-right {
-    top: 5.3rem;
-    right: 0.8rem;
-    width: 7.8rem;
-  }
-
-  .mini-map {
-    height: 7.2rem;
-  }
-
-  .mini-map-grid {
-    height: 5rem;
-  }
-
-  .coordinates {
-    display: none;
-  }
-
-  .game-terminal {
-    top: 4.7rem;
-    right: 0.55rem;
-    bottom: 5.9rem;
-    left: 0.55rem;
-  }
-
-  .game-terminal-content {
-    padding: 0.85rem;
-  }
-
-  .game-hotbar {
-    right: 0.5rem;
-    bottom: 0.65rem;
-    left: 0.5rem;
-    width: auto;
-    justify-content: center;
-    transform: none;
-  }
-
-  .hotbar-button {
-    min-width: 0;
-    flex: 1;
-    flex-direction: column;
-    gap: 0.2rem;
-    padding: 0.45rem 0.3rem;
-    font-size: 0.58rem;
-  }
-
-  .hotbar-close {
-    flex: 0 0 4.2rem;
-  }
-}
-
-@media (max-width: 430px) {
-  .game-brand small {
-    display: none;
-  }
-
-  .game-brand strong {
-    font-size: 0.78rem;
-  }
-
-  .game-hud-left {
-    width: 11rem;
-  }
-
-  .pilot-card {
-    padding: 0.5rem;
-  }
-
-  .game-hud-right {
-    width: 6.8rem;
-  }
-
-  .mini-map-label {
-    font-size: 0.5rem;
-  }
+@media (max-height: 520px) {
+  .game-app { --edge: max(8px, env(safe-area-inset-bottom)); }
+  .game-hotbar { width: min(57%, 420px); }
+  .hotbar-button { height: 43px; flex-direction: row; }
+  .hotbar-button svg { width: 18px; height: 18px; }
+  .touch-controls { inset-inline: 3%; bottom: 22px; }
+  .flight-stick { width: 75px; height: 75px; }
 }

@@ -1,10 +1,10 @@
 @import "tailwindcss" source(none);
+@import "./game.css";
 
 @source "../main.jsx";
 @source "../pages/**/*.jsx";
 @source "../components/**/*.jsx";
-@import "./game.css";
-
+@source "../game/**/*.jsx";
 @source "../lib/**/*.js";
 
 @custom-variant dark (&:is(.dark *));

@@ -64,7 +64,7 @@ function IconAction({ label, disabled, on_click, children }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button type="button" variant="ghost" size="icon" aria-label={label} disabled={disabled} onClick={on_click}>
+        <Button type="button" className="size-10 text-primary" variant="ghost" size="icon" aria-label={label} disabled={disabled} onClick={on_click}>
           {children}
         </Button>
       </TooltipTrigger>
@@ -110,9 +110,9 @@ function RunRow({ run, name, now, busy, on_retry, on_preview, on_load }) {
   }
 
   return (
-    <div className="flex flex-col gap-1 py-2 first:pt-0 last:pb-0">
+    <div className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="min-w-0 flex-1 basis-40 break-words text-sm font-medium">
+        <span className="min-w-0 basis-full text-sm font-medium sm:flex-1">
           {name}
           {has_duration ? <span className="font-normal tabular-nums text-muted-foreground md:hidden"> · {duration}</span> : null}
         </span>
@@ -120,7 +120,7 @@ function RunRow({ run, name, now, busy, on_retry, on_preview, on_load }) {
         <span className="hidden w-16 shrink-0 text-right text-sm tabular-nums text-muted-foreground md:block">
           {duration}
         </span>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {retryable ? (
             <IconAction label="重试" disabled={busy} on_click={() => on_retry(run.id)}>
               <RotateCcw />
@@ -139,7 +139,7 @@ function RunRow({ run, name, now, busy, on_retry, on_preview, on_load }) {
         </div>
       </div>
       {hint || wait_text ? (
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-none text-muted-foreground">
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <span className="flex items-center gap-1.5">
             <Spinner />
             {hint}
@@ -149,7 +149,7 @@ function RunRow({ run, name, now, busy, on_retry, on_preview, on_load }) {
         </p>
       ) : null}
       {notice ? (
-        <p className="break-words text-xs leading-none text-muted-foreground">{notice}</p>
+        <p className="text-xs text-muted-foreground">{notice}</p>
       ) : null}
     </div>
   );
@@ -169,7 +169,7 @@ function RunList({ runs, models, progress, busy, tracking, cancelling, on_retry,
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-        <Progress className="w-24 min-w-0 md:w-40" value={percent} aria-label="运行进度" />
+        <Progress className="min-w-0 flex-1" value={percent} aria-label="运行进度" />
         <span className="text-sm tabular-nums text-muted-foreground">{progress.done} / {progress.total}</span>
         {tracking ? (
           <Button type="button" variant="destructive" size="sm" className="ml-auto" disabled={cancelling} onClick={on_cancel}>

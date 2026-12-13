@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Play, X } from 'lucide-react';
+import { Activity, LoaderCircle, Play, RotateCcw, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { RunList, format_wait, phase_text, use_now, QUEUE_TEXT } from '@/components/test/run_card';
@@ -15,7 +15,7 @@ const PHASE_ORDER = ['streaming', 'thinking', 'waiting'];
 function ResumeForm({ endpoint, busy, on_resume }) {
   const [api_key, set_api_key] = useState('');
   return (
-    <form className="mb-4 flex flex-col gap-2" onSubmit={event => {
+    <form className="flex flex-col gap-2" onSubmit={event => {
       event.preventDefault();
       if (busy || !api_key.trim()) return;
       set_api_key('');
@@ -25,7 +25,7 @@ function ResumeForm({ endpoint, busy, on_resume }) {
       <div className="flex min-w-0 flex-wrap gap-2">
         <Input id="resume-key" type="password" className="min-w-0 flex-1" autoComplete="off" required
           value={api_key} disabled={busy} onChange={event => set_api_key(event.target.value)} />
-        <Button type="submit" disabled={busy || !api_key.trim()}><Play />恢复执行</Button>
+        <Button type="submit" className="h-11" disabled={busy || !api_key.trim()}><Play />恢复执行</Button>
       </div>
     </form>
   );
@@ -47,7 +47,7 @@ function RunSummary({ runs }) {
   const phase = PHASE_ORDER.find(value => running.some(run => run.phase === value)) ?? '';
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
+      <LoaderCircle size={15} className="animate-spin" />
       {running.length ? phase_text(phase) : QUEUE_TEXT}
       {start ? <span className="tabular-nums">已等待 {format_wait(Math.max(0, now - start))}</span> : null}
     </span>
@@ -60,25 +60,27 @@ function ResultStep({ task_id, task_status, task_endpoint, task_error, task_noti
   const submitting = busy && !tracking;
   return (
     <StepCard
-      title="运行结果"
-      description={<span className="break-all" role="status">{[task_id && `任务 ${task_id}`, status].filter(Boolean).join(' · ')}</span>}
+      title="任务进度"
+      icon={Activity}
+      status={status && <span className="lab-status" role="status" data-state={task_status}>{status}</span>}
       actions={
         <StepActions
           on_back={on_back}
           primary_label="重新运行"
-          primary_variant="secondary"
+          primary_icon={RotateCcw}
           on_primary={on_rerun}
           primary_disabled={rerun_disabled || task_status === 'paused'}
         />
       }
     >
-      {task_error ? <p className="mb-3 text-sm text-destructive" role="alert">{task_error}</p> : null}
-      {task_notice ? <p className="mb-3 text-sm text-muted-foreground">{task_notice}</p> : null}
+      {task_id && <p className="select-all text-sm text-muted-foreground">任务编号 · {task_id}</p>}
+      {task_error ? <p className="text-sm text-destructive" role="alert">{task_error}</p> : null}
+      {task_notice ? <p className="text-sm text-muted-foreground">{task_notice}</p> : null}
       {submitting ? (
-        <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
-            <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
-            正在提交任务
+            <LoaderCircle size={15} className="animate-spin" />
+            {pending_submission ? '正在提交任务' : '正在获取任务'}
           </span>
           {pending_submission ? (
             <>
@@ -86,17 +88,19 @@ function ResultStep({ task_id, task_status, task_endpoint, task_error, task_noti
                 <X />
                 {cancelling ? '正在取消' : '取消提交'}
               </Button>
-              <span className="text-xs leading-none text-muted-foreground">本地中止后服务端若已受理，任务仍会执行，可在任务记录中查看</span>
+              <span className="text-xs text-muted-foreground">本地中止后，服务端已受理的任务仍会执行，可在任务历史中查看。</span>
             </>
           ) : null}
         </div>
       ) : null}
       {task_status === 'paused' ? <ResumeForm endpoint={task_endpoint} busy={busy} on_resume={on_resume} /> : null}
       {runs.length ? (
-        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm tabular-nums text-muted-foreground">
-          <span>
-            成功 {runs.filter(run => run.status === 'success').length} · 失败 {runs.filter(run => run.status === 'failed').length} · 已取消 {runs.filter(run => run.status === 'cancelled').length}
-          </span>
+        <div className="grid gap-3 text-muted-foreground">
+          <div className="lab-metrics">
+            <span>成功<strong className="text-primary">{runs.filter(run => run.status === 'success').length}</strong></span>
+            <span>失败<strong className="text-destructive">{runs.filter(run => run.status === 'failed').length}</strong></span>
+            <span>已取消<strong>{runs.filter(run => run.status === 'cancelled').length}</strong></span>
+          </div>
           <RunSummary runs={runs} />
         </div>
       ) : null}

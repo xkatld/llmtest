@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Play, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -26,7 +26,7 @@ const NUMBER_PATTERN = /^-?\d+(?:\.\d+)?$/;
 
 function FieldError({ message }) {
   if (!message) return null;
-  return <p className="text-xs leading-none text-destructive">{message}</p>;
+  return <p role="alert" className="text-xs text-destructive">{message}</p>;
 }
 
 function value_type(value) {
@@ -121,19 +121,26 @@ function ParamsStep({
 
   return (
     <StepCard
-      title="运行参数"
-      description="全部模型共用同一套运行参数"
+      title="参数设置"
+      icon={SlidersHorizontal}
+      status={<span className="text-muted-foreground">共用 · {model_count} 个模型</span>}
       actions={
         <StepActions
           on_back={on_back}
           primary_label="开始运行"
+          primary_icon={Play}
           on_primary={handle_start}
           primary_disabled={start_disabled}
           primary_hint={start_hint}
         />
       }
     >
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="lab-field">
+        <Label htmlFor="param-prompt">提示词</Label>
+        <Textarea id="param-prompt" rows={4} value={prompt} placeholder="描述要生成的页面"
+          onChange={event => on_prompt_change(event.target.value)} />
+      </div>
+      <div className="grid grid-cols-2 gap-x-3 gap-y-4 lg:grid-cols-4">
         <OptionSelect
           id="param-context-window"
           label="上下文窗口"
@@ -170,8 +177,8 @@ function ParamsStep({
             onChange={event => on_concurrency_change(event.target.value)}
           />
           <FieldError message={concurrency_error} />
-          <p className="text-xs leading-none text-muted-foreground">实际同时运行条数不超过并发数与全局上限 8 的较小值</p>
         </div>
+        <p className="col-span-full text-xs text-muted-foreground">最多同时运行 8 条，批次大小仅用于分组。</p>
         {Object.entries(COUNT_FIELDS).map(([field, label]) => (
           <div key={field} className="flex flex-col gap-2">
             <Label htmlFor={field}>{label}</Label>
@@ -179,40 +186,30 @@ function ParamsStep({
               value={counts[field]} aria-invalid={plan.field === field}
               onChange={event => on_counts_change({ [field]: event.target.value })} />
             <FieldError message={plan.field === field ? plan.error : ''} />
-            {field === 'batch_size' ? (
-              <p className="text-xs leading-none text-muted-foreground">仅用于把运行条目分组标记，不影响并行度</p>
-            ) : null}
           </div>
         ))}
-        <div className="flex flex-col gap-2">
-          <div className="flex h-9 items-center gap-2">
-            <Switch
-              id="param-stream"
-              checked={base.stream}
-              onCheckedChange={next => change_field('stream', next === true)}
-            />
-            <Label htmlFor="param-stream">流式输出</Label>
+        <div className="lab-field">
+          <Label htmlFor="param-stream">流式输出</Label>
+          <div className="lab-switch h-11">
+            <Switch id="param-stream" checked={base.stream} onCheckedChange={next => change_field('stream', next === true)} />
+            <small>需接口支持</small>
           </div>
-          <p className="text-xs leading-none text-muted-foreground">边生成边接收，接口需支持流式</p>
         </div>
-        <div className="flex flex-col gap-2 md:col-span-2">
-          <div role="status" className="text-sm tabular-nums">
-            {plan.error ? <FieldError message={plan.field ? '' : plan.error} /> : (
-              <>预计执行总次数：{plan.total} 次 · {model_count} 个模型 × 每个 {plan.repeat_count} 次 · 上限 {MAX_RUNS} 次</>
-            )}
+        <div className="col-span-full flex flex-col gap-2 border-t pt-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">自定义参数</span>
+            <Button type="button" variant="ghost" className="h-10 px-2 text-primary" onClick={add_row}>
+              <Plus />添加参数
+            </Button>
           </div>
-          <Label>自定义参数</Label>
-          {rows.length === 0 ? (
-            <p className="text-xs leading-none text-muted-foreground">暂无自定义参数</p>
-          ) : (
+          {rows.length > 0 && (
             <div className="flex flex-col gap-2">
               {rows.map((row, index) => {
                 const message = row.touched || submitted ? row_message(row, rows) : '';
                 return (
                   <div key={row.id} className="flex flex-col gap-1">
-                    <div className="flex flex-wrap items-start gap-2">
+                    <div className="lab-custom">
                       <Input
-                        className="h-9 min-w-0 flex-[1.5] basis-36"
                         value={row.key}
                         placeholder="参数名"
                         aria-label={`自定义参数 ${index + 1} 键名`}
@@ -220,7 +217,7 @@ function ParamsStep({
                         onChange={event => change_row(row.id, { key: event.target.value })}
                       />
                       <Select value={row.type} onValueChange={next => change_type(row.id, next)}>
-                        <SelectTrigger className="h-9 w-full shrink-0 sm:w-24" aria-label={`自定义参数 ${index + 1} 类型`}>
+                        <SelectTrigger aria-label={`自定义参数 ${index + 1} 类型`}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -254,7 +251,7 @@ function ParamsStep({
                         type="button"
                         variant="ghost"
                         size="icon"
-                        className="size-9 shrink-0"
+                        className="size-11 text-muted-foreground"
                         aria-label={`删除自定义参数 ${index + 1}`}
                         onClick={() => remove_row(row.id)}
                       >
@@ -268,21 +265,14 @@ function ParamsStep({
             </div>
           )}
           <FieldError message={error} />
-          <Button type="button" variant="outline" className="w-full self-start md:w-auto" onClick={add_row}>
-            <Plus />
-            添加参数
-          </Button>
-        </div>
-        <div className="flex flex-col gap-2 md:col-span-2">
-          <Label htmlFor="param-prompt">提示词</Label>
-          <Textarea
-            id="param-prompt"
-            value={prompt}
-            placeholder="描述要生成的页面"
-            onChange={event => on_prompt_change(event.target.value)}
-          />
         </div>
       </div>
+      {!plan.error && (
+        <div role="status" className="lab-notice justify-between">
+          <strong className="text-primary">预计执行 {plan.total} 次</strong>
+          <span className="text-xs text-muted-foreground">{model_count} 个模型 × {plan.repeat_count} 次 · 上限 {MAX_RUNS} 次</span>
+        </div>
+      )}
     </StepCard>
   );
 }

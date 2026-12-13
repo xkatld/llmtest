@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { History, RefreshCw, RotateCcw } from 'lucide-react';
+import { ChevronDown, History, RefreshCw, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import { normalize_endpoint } from '@/core/provider.js';
 import { clone_run_parameters, COUNT_FIELDS, DEFAULT_RUN_PARAMETERS, execution_plan, validate_run_parameters } from '@/core/settings.js';
@@ -11,6 +11,7 @@ import { ConnectStep } from '@/components/test/connect_step';
 import { ModelStep } from '@/components/test/model_step';
 import { ParamsStep } from '@/components/test/params_step';
 import { ResultStep, TASK_STATUS } from '@/components/test/result_step';
+import '@/styles/lab.css';
 
 const STEPS = [
   { key: 'connect', label: '连接接口' },
@@ -59,7 +60,7 @@ function validate(draft) {
   if (!draft.endpoint.trim()) {
     errors.endpoint = '请填写接口地址';
   } else {
-    try { normalize_endpoint(draft.endpoint); } catch (error) { errors.endpoint = error.message; }
+    try { errors.normalized = normalize_endpoint(draft.endpoint); } catch (error) { errors.endpoint = error.message; }
   }
   return errors;
 }
@@ -85,37 +86,56 @@ function next_key(key) {
 function TaskLookup({ task_id, busy, on_restore }) {
   const [value, set_value] = useState(task_id);
   return (
-    <form className="flex min-w-0 items-center gap-2 sm:w-96" onSubmit={event => {
+    <form className="flex min-w-0 items-center gap-2" onSubmit={event => {
       event.preventDefault();
       if (!busy && value.trim()) on_restore(value.trim());
     }}>
-      <Input aria-label="任务编号" placeholder="任务编号" value={value} disabled={busy}
+      <Input aria-label="任务编号" placeholder="输入任务编号" value={value} disabled={busy}
         spellCheck={false} autoComplete="off" onChange={event => set_value(event.target.value)} />
-      <Button type="submit" variant="outline" disabled={busy || !value.trim()}>
-        <History />恢复任务
+      <Button type="submit" className="h-11 px-3" disabled={busy || !value.trim()}>
+        <RotateCcw />恢复任务
       </Button>
     </form>
   );
 }
 
 function TaskHistory({ state, on_load, on_restore }) {
+  const history_ref = useRef(null);
+  const restore = id => {
+    history_ref.current.open = false;
+    on_restore(id);
+  };
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <select className="h-9 min-w-0 max-w-full flex-1 rounded-md border bg-background px-2 text-sm"
-        aria-label="当前会话任务历史" value="" disabled={state.busy || !state.history.length}
-        onChange={event => { if (event.target.value) on_restore(event.target.value); }}>
-        <option value="">{state.history_loading ? '正在获取任务历史' : `当前会话任务历史 · ${state.history.length} 条`}</option>
-        {state.history.map(task => (
-          <option key={task.id} value={task.id}>
-            {task.id} · {TASK_STATUS[task.status] ?? task.status}
-            {task.progress ? ` · ${task.progress.done} / ${task.progress.total}` : ''}
-          </option>
-        ))}
-      </select>
-      <Button type="button" variant="outline" size="icon" aria-label="刷新任务历史" title="刷新任务历史"
-        disabled={state.history_loading} onClick={on_load}><RefreshCw /></Button>
-      {state.history_error ? <p className="w-full text-sm text-destructive" role="alert">任务历史：{state.history_error}</p> : null}
-    </div>
+    <details className="lab-history" ref={history_ref}>
+      <summary>
+        <History size={19} />任务历史与恢复
+        <span className={state.history_error ? 'text-destructive' : ''}>
+          {state.history_loading ? '加载中' : state.history_error ? '加载失败' : `${state.history.length} 条`}
+        </span>
+        <ChevronDown size={16} />
+      </summary>
+      <div className="lab-history-fields">
+        <div className="flex min-w-0 items-center gap-2">
+          <select className="min-w-0 flex-1 px-2"
+            aria-label="当前会话任务历史" value="" disabled={state.busy || !state.history.length}
+            onChange={event => { if (event.target.value) restore(event.target.value); }}>
+            <option value="">{state.history_loading ? '正在获取任务历史' : state.history.length ? '选择本次会话的任务' : '本次会话暂无任务'}</option>
+            {state.history.map(task => (
+              <option key={task.id} value={task.id}>
+                {task.id} · {TASK_STATUS[task.status] ?? task.status}
+                {task.progress ? ` · ${task.progress.done} / ${task.progress.total}` : ''}
+              </option>
+            ))}
+          </select>
+          <Button type="button" variant="outline" size="icon" aria-label="刷新任务历史" title="刷新任务历史"
+            className="size-11" disabled={state.history_loading} onClick={on_load}>
+            <RefreshCw className={state.history_loading ? 'animate-spin' : ''} />
+          </Button>
+        </div>
+        <TaskLookup key={state.task_id} task_id={state.task_id} busy={state.busy} on_restore={restore} />
+        {state.history_error ? <p className="col-span-full text-sm text-destructive" role="alert">任务历史：{state.history_error}</p> : null}
+      </div>
+    </details>
   );
 }
 
@@ -124,6 +144,7 @@ function TestPage() {
     load_history, load_result, retry_submission, resume_task, retry_archives, reconnect, take_task_jump } = use_store();
   const [draft, set_draft] = useState(() => to_draft(state.settings));
   const [step, set_step] = useState(state.task_id ? 'result' : 'connect');
+  const page_ref = useRef(null);
   const [visited, set_visited] = useState(state.task_id ? ['connect', 'result'] : ['connect']);
   const initial_task = useRef(state.busy || state.pending_submission ? '' : state.task_id);
   const [param_error, set_param_error] = useState('');
@@ -156,12 +177,13 @@ function TestPage() {
   const update = patch => set_draft(current => ({ ...current, ...patch }));
 
   const go = key => {
+    page_ref.current?.closest('.station-scroll')?.scrollTo({ top: 0 });
     set_step(key);
     set_visited(current => current.includes(key) ? current : [...current, key]);
   };
 
   const go_back = () => {
-    if (step === 'result' && !state.models.length) return go('connect');
+    if (step === 'result' && (!state.models.length || endpoint_changed)) return go('connect');
     const index = STEPS.findIndex(item => item.key === step);
     if (index > 0) go(STEPS[index - 1].key);
   };
@@ -308,31 +330,28 @@ function TestPage() {
 
   const clear_selection = () => update({ selected_model_ids: [] });
 
-  const no_models = state.models.length === 0;
+  const endpoint_changed = errors.normalized !== state.settings.endpoint;
+  const available_steps = endpoint_changed ? visited.filter(key => key === 'connect' || key === 'result') : visited;
   const no_selection = model_count === 0;
   const no_prompt = !draft.prompt.trim();
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h1>模型测试</h1>
-        <TaskLookup key={state.task_id} task_id={state.task_id} busy={state.busy} on_restore={handle_restore} />
-      </div>
-      <TaskHistory state={state} on_load={load_history} on_restore={handle_restore} />
+    <div className="lab-page" ref={page_ref}>
+      <Stepper steps={STEPS} current={step} visited={available_steps} onChange={go} />
       {state.pending_archives > 0 ? (
-        <div className="flex flex-wrap items-center gap-2 text-sm" role="alert">
+        <div className="lab-notice" role="alert">
           {state.pending_archives} 条结果尚未写入本地，请在刷新前重试
           <Button type="button" variant="outline" size="sm" onClick={retry_archives}><RotateCcw />重试归档</Button>
         </div>
       ) : null}
       {state.pending_submission && !state.busy ? (
-        <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
+        <div className="lab-notice" role="status">
           上次提交结果未知
           <Button type="button" variant="outline" size="sm" onClick={handle_resubmit}><RotateCcw />重试原提交</Button>
         </div>
       ) : null}
       {state.reconnecting ? (
-        <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
+        <div className="lab-notice" role="status">
           {state.cancel_pending ? '取消请求待重试，正在自动重连' : state.task_error}
           <Button type="button" size="sm" variant="outline" onClick={reconnect}><RefreshCw />立即重连</Button>
           {state.tracking ? (
@@ -340,22 +359,20 @@ function TestPage() {
           ) : <Button type="button" size="sm" variant="outline" onClick={handle_cancel}>停止重试</Button>}
         </div>
       ) : null}
-      <Stepper steps={STEPS} current={step} visited={visited} onChange={go} />
       {step === 'connect' ? (
         <ConnectStep
           draft={draft}
-          errors={errors}
+          endpoint_error={errors.endpoint}
           busy={state.busy}
-          has_key={state.has_key}
-          models_status={state.models_status}
+          has_key={state.has_key && !endpoint_changed}
+          models_status={endpoint_changed ? 'idle' : state.models_status}
           models_error={state.models_error}
-          models_count={state.models.length}
+          models_count={endpoint_changed ? 0 : state.models.length}
           on_change={update}
           on_clear_key={handle_clear_key}
           on_fetch={handle_fetch}
+          on_cancel={handle_cancel}
           on_next={handle_next}
-          next_disabled={no_models || state.busy}
-          next_hint={no_models ? '请先获取模型' : ''}
         />
       ) : null}
       {step === 'models' ? (
@@ -419,6 +436,7 @@ function TestPage() {
           rerun_disabled={state.busy || !state.last_run_model_ids.length}
         />
       ) : null}
+      <TaskHistory state={state} on_load={load_history} on_restore={handle_restore} />
     </div>
   );
 }

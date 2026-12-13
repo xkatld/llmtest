@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Images, SearchX } from 'lucide-react';
+import { ArrowRight, Image, RotateCcw, SearchX, Sparkle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { use_store } from '@/core/use_store';
+import { Button } from '@/components/ui/button';
 import { WorkPreviewDialog } from '@/components/common/work_preview';
 import { GalleryToolbar } from '@/components/gallery/gallery_toolbar';
 import { WorkCard } from '@/components/gallery/work_card';
 import { BatchBar } from '@/components/gallery/batch_bar';
 import { RenameDialog } from '@/components/gallery/rename_dialog';
 import { ConfirmDialog } from '@/components/gallery/confirm_dialog';
-import { GalleryEmpty } from '@/components/gallery/gallery_empty';
 import { ALL_MODELS, PAGE_SIZE, SORTERS } from '@/components/gallery/gallery_constants';
 import {
   copy_text, download_work, download_works, open_work_window
@@ -18,6 +18,25 @@ import { work_title } from '@/core/store.js';
 import {
   Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious
 } from '@/components/ui/pagination';
+import '@/styles/archive.css';
+
+function ArchiveEmpty({ filtered, on_action }) {
+  const Icon = filtered ? SearchX : Image;
+  return (
+    <section className="archive-empty">
+      <div className="archive-illustration" aria-hidden="true">
+        <span><Icon size={42} strokeWidth={1.5} /></span>
+        <Sparkle size={17} fill="currentColor" />
+        <Sparkle size={11} fill="currentColor" />
+      </div>
+      <h2>{filtered ? '没有匹配的作品' : '还没有作品'}</h2>
+      <p>{filtered ? '试试其他关键词，或选择全部模型。' : '模型测试生成的作品会自动保存在本机。'}</p>
+      <Button onClick={on_action} className="h-10 px-5">
+        {filtered ? <><RotateCcw />重置筛选</> : <>去测试<ArrowRight /></>}
+      </Button>
+    </section>
+  );
+}
 
 function write_action(action, failure_message) {
   try {
@@ -64,6 +83,8 @@ function GalleryPage() {
   const current_page = Math.min(page, total_pages);
   const page_works = filtered.slice((current_page - 1) * PAGE_SIZE, current_page * PAGE_SIZE);
   const selected_works = works.filter(work => selected_ids.includes(work.id));
+  const page_ids = page_works.map(work => work.id);
+  const page_selected = page_ids.length > 0 && page_ids.every(id => selected_ids.includes(id));
 
   const page_numbers = useMemo(() => {
     const start = Math.max(1, current_page - 2);
@@ -76,6 +97,10 @@ function GalleryPage() {
   }, [query, model_filter, sort]);
 
   useEffect(() => {
+    if (!works.length) {
+      set_selecting(false);
+      set_model_filter(ALL_MODELS);
+    }
     set_selected_ids(previous => {
       const next = previous.filter(id => works.some(work => work.id === id));
       return next.length === previous.length ? previous : next;
@@ -101,6 +126,12 @@ function GalleryPage() {
     set_selected_ids(previous => previous.includes(id)
       ? previous.filter(item => item !== id)
       : [...previous, id]);
+  };
+
+  const toggle_page = () => {
+    set_selected_ids(previous => page_selected
+      ? previous.filter(id => !page_ids.includes(id))
+      : [...new Set([...previous, ...page_ids])]);
   };
 
   const handle_copy = async work => {
@@ -177,10 +208,11 @@ function GalleryPage() {
   const go_page = next_page => event => {
     event.preventDefault();
     set_page(Math.min(total_pages, Math.max(1, next_page)));
+    event.currentTarget.closest('.station-scroll')?.scrollTo({ top: 0 });
   };
 
   return (
-    <div className={cn('flex flex-col gap-4', selecting && 'pb-28 md:pb-0')}>
+    <div className="archive-page">
       <GalleryToolbar
         total={works.length}
         filtered_total={filtered.length}
@@ -200,28 +232,19 @@ function GalleryPage() {
       {selecting ? (
         <BatchBar
           count={selected_ids.length}
+          page_selected={page_selected}
+          page_empty={!page_ids.length}
+          on_toggle_page={toggle_page}
           on_export={export_selected}
           on_delete={request_delete_selected}
         />
       ) : null}
 
-      {works.length === 0 ? (
-        <GalleryEmpty
-          icon={Images}
-          text="还没有作品，先跑一次模型测试吧"
-          action_label="去测试"
-          on_action={go_test}
-        />
-      ) : filtered.length === 0 ? (
-        <GalleryEmpty
-          icon={SearchX}
-          text="没有匹配的作品，试试调整搜索词或筛选条件"
-          action_label="重置筛选"
-          on_action={reset_filters}
-        />
+      {filtered.length === 0 ? (
+        <ArchiveEmpty filtered={works.length > 0} on_action={works.length ? reset_filters : go_test} />
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          <div className="archive-grid">
             {page_works.map(work => (
               <WorkCard
                 key={work.id}
