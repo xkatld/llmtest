@@ -9,7 +9,7 @@ RUN npm run build
 FROM node:24-bookworm-slim
 WORKDIR /app
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/src/core/provider.js /app/src/core/settings.js /app/src/core/sanitize.js ./src/core/
+COPY --chown=node:node --from=build /app/src/core/provider.js /app/src/core/settings.js /app/src/core/sanitize.js ./src/core/
 COPY --from=build /app/node_modules/yaml ./node_modules/yaml
 COPY package.json config.yaml.bak ./
 COPY server ./server

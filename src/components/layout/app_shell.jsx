@@ -8,6 +8,7 @@ import { use_theme } from '@/components/layout/use_theme';
 import { TestPage } from '@/pages/test_page';
 import { TasksPage } from '@/pages/tasks_page';
 import { GalleryPage } from '@/pages/gallery_page';
+import { GameScene } from '@/components/layout/game_scene';
 
 const NAV_ITEMS = [
   { key: 'test', label: '测试', icon: FlaskConical },
@@ -43,8 +44,9 @@ function AppShell() {
         <SidebarNav items={NAV_ITEMS} active={active} on_select={select_page} theme={theme} on_theme_change={set_theme} />
         <div className="flex min-w-0 flex-1 flex-col">
           <MobileNav items={NAV_ITEMS} active={active} on_select={select_page} theme={theme} on_theme_change={set_theme} />
-          <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-6 pb-20 md:px-8 md:py-8">
-            {active === 'gallery' ? <GalleryPage /> : active === 'tasks' ? <TasksPage /> : <TestPage />}
+          <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-6 pb-20 md:px-8 md:py-8">
+            <GameScene active={active} on_select={select_page} theme={theme} />
+            <div className="mt-8">{active === 'gallery' ? <GalleryPage /> : active === 'tasks' ? <TasksPage /> : <TestPage />}</div>
           </main>
         </div>
         <Toaster theme={theme} />

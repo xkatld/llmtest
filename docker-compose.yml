@@ -4,7 +4,8 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "127.0.0.1:3000:${LLMTEST_CONTAINER_PORT:-3000}"
+      - "0.0.0.0:30048:${LLMTEST_CONTAINER_PORT:-3000}"
+      - "[::]:30048:${LLMTEST_CONTAINER_PORT:-3000}"
     volumes:
       - type: bind
         source: ${LLMTEST_CONFIG:-./config.yaml.bak}
