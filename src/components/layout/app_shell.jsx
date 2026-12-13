@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, FlaskConical, Images, Moon, SatelliteDish, Sun } from 'lucide-react';
 import { STATIONS } from '@/game/harbor';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { DebugLog } from '@/components/common/debug_log';
 import { Toaster } from '@/components/ui/sonner';
 import { use_theme } from '@/components/layout/use_theme';
 import { TestPage } from '@/pages/test_page';
@@ -68,6 +69,7 @@ function AppShell() {
               <div className="station-titlebar">
                 <button type="button" title="返回探索" aria-label="返回探索" onClick={close_panel}><ArrowLeft /></button>
                 <h1 id="station-title">{PAGES[active].title}</h1>
+                <DebugLog />
                 <button type="button" title="切换昼夜" aria-label="切换昼夜" onClick={() => set_theme(theme === 'dark' ? 'light' : 'dark')}>
                   {theme === 'dark' ? <Sun /> : <Moon />}
                 </button>

@@ -52,7 +52,7 @@
   max-width: 1012px;
   padding: 6px max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
   display: grid;
-  grid-template-columns: 44px 1fr 44px;
+  grid-template-columns: minmax(44px, 88px) minmax(110px, 1fr) 44px 44px;
   align-items: center;
   text-align: center;
 }

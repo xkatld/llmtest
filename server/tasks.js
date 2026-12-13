@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { create_diagnostics, failure_details, safe_reason } from './diagnostics.js';
 import {
   completion_body, extract_html, normalize_endpoint, read_models, request, request_stream
 } from '../src/core/provider.js';
@@ -74,6 +75,7 @@ function fingerprint(settings, api_key) {
 
 export function create_tasks(storage, fetcher = globalThis.fetch, global_concurrency = MAX_CONCURRENCY) {
   const queue = new Map();
+  const diagnostics = create_diagnostics();
   let active = 0;
   let closed = false;
 
@@ -81,7 +83,19 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
     const { settings, api_key, controller } = task;
     const started = performance.now();
     if (!storage.start(task.id, entry.id)) return;
-    log_event('run', '运行开始', { task_id: task.id, run_id: entry.id, model_id: entry.model_id, batch_index: entry.batch_index });
+    const stream = settings.run_parameters.stream === true;
+    const scope = stream ? 'stream' : 'run';
+    const context = {
+      task_id: task.id, run_id: entry.id, batch_index: entry.batch_index,
+      model_index: settings.selected_model_ids.indexOf(entry.model_id) + 1, stream
+    };
+    log_event('run', '运行开始', context);
+    diagnostics.record(task.owner, 'info', scope, '运行开始', context);
+    const frames = [];
+    let frame_count = 0;
+    let ignored = 0;
+    let status;
+    let failure_info;
     let received = 0;
     let last_update = -Infinity;
     let last_phase = 'waiting';
@@ -92,11 +106,22 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
     let finish_reason = null;
     const options = {
       signal: controller.signal,
+      on_response(code) { status = code; },
+      on_frame(kind, length) {
+        if (kind === 'ignored') ignored++;
+        frames.push({ index: ++frame_count, kind, length, elapsed_ms: Math.round(performance.now() - started) });
+        if (frames.length > 8) frames.shift();
+      },
       on_progress(size, phase) {
         received = size;
         const current_phase = phase === 'thinking' || phase === 'streaming' ? phase : last_phase;
         const now = performance.now();
         if (!controller.signal.aborted && (current_phase !== last_phase || now - last_update >= 250)) {
+          if (current_phase !== last_phase) {
+            diagnostics.record(task.owner, 'info', scope, current_phase === 'thinking' ? '开始推理' : '开始接收正文', {
+              ...context, phase: current_phase, received, duration_ms: Math.round(now - started)
+            });
+          }
           storage.progress(entry.id, size, current_phase);
           last_update = now;
           last_phase = current_phase;
@@ -123,6 +148,7 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
       if (!body.stream) received = html.length;
     } catch (failure) {
       error = failure?.message || '模型请求失败';
+      failure_info = failure_details(failure);
       if (settings.run_parameters.stream) {
         if (typeof failure?.stream_done === 'boolean') stream_done = failure.stream_done;
         if (typeof failure?.finish_reason === 'string') finish_reason = failure.finish_reason;
@@ -134,14 +160,21 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
     if (api_key && error?.includes(api_key)) error = '响应包含请求密钥，未保存内容';
     const duration_ms = Math.round(performance.now() - started);
     storage.finish(entry.id, html, error, received, duration_ms, task.id, stream_done, finish_reason, error_type);
-    log_event('run', '运行结束', {
-      task_id: task.id, run_id: entry.id, model_id: entry.model_id,
-      status: error ? 'failed' : 'success', received, duration_ms
-    });
+    const result = { ...context, received, duration_ms, finish_reason: safe_reason(finish_reason) };
+    if (stream) Object.assign(result, { phase: last_phase, frame_count, ignored, stream_done });
+    const details = { ...result, status, ...failure_info };
+    if (stream && (error || ignored)) details.frames = frames;
+    if (ignored && !error) {
+      diagnostics.record(task.owner, 'warn', scope, '已跳过异常数据帧', details);
+    } else {
+      diagnostics.record(task.owner, error ? 'error' : 'info', scope, failure_info?.message ?? '运行完成', details);
+    }
+    log_event('run', '运行结束', { ...result, status: error ? 'failed' : 'success', error_type: failure_info?.error_type });
   }
 
-  function enqueue(task) {
-    queue.set(task.id, { ...task, controller: new AbortController(), cursor: 0, active: 0 });
+  function enqueue(task, owner) {
+    queue.set(task.id, { ...task, owner, controller: new AbortController(), cursor: 0, active: 0 });
+    diagnostics.record(owner, 'info', 'task', '任务入队', { task_id: task.id, runs: task.entries.length });
     setImmediate(drain);
   }
 
@@ -154,6 +187,7 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
       if (!task.controller.signal.aborted) {
         queue.delete(task.id);
         task.controller.abort();
+        diagnostics.record(task.owner, 'error', 'task', '任务执行中断', { task_id: task.id, run_id: entry.id });
         storage.stop(task.id, 'failed', '任务执行中断');
         log_event('task', '任务中断', { task_id: task.id });
       }
@@ -183,7 +217,7 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
     if (queue.size >= 100) throw new RequestError('任务队列已满', 429);
     const entries = storage.resume(owner, id);
     if (!entries.length) return false;
-    enqueue({ id, settings, entries, api_key });
+    enqueue({ id, settings, entries, api_key }, owner);
     log_event('task', '任务恢复', { task_id: id, runs: entries.length });
     return true;
   }
@@ -193,12 +227,21 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
   }
 
   return {
-    async models(input, signal) {
+    diagnostics,
+    async models(input, signal, owner) {
       const { endpoint, api_key } = connection(input);
+      const started = performance.now();
       try {
-        return read_models(await request(fetcher, endpoint, api_key, 'models', null, { signal }));
+        const models = read_models(await request(fetcher, endpoint, api_key, 'models', null, { signal }));
+        diagnostics.record(owner, 'info', 'models', '已获取模型列表', {
+          count: models.length, duration_ms: Math.round(performance.now() - started)
+        });
+        return models;
       } catch (error) {
-        throw new RequestError(error.message, 502);
+        if (!signal?.aborted) diagnostics.record(owner, 'error', 'models', '获取模型失败', {
+          ...failure_details(error), duration_ms: Math.round(performance.now() - started)
+        });
+        throw Object.assign(new RequestError(error.message, 502), { diagnosed: true });
       }
     },
     create(owner, key, input) {
@@ -216,7 +259,7 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
           task_id: task.id, runs: task.entries.length, concurrency: task.settings.concurrency,
           batch_size: task.settings.batch_size, stream: task.settings.run_parameters.stream === true
         });
-        enqueue(task);
+        enqueue(task, owner);
       } else if (submission.status === 'paused') restore(owner, submission.id, task.settings, task.api_key);
       return storage.get(owner, submission.id);
     },
@@ -248,6 +291,7 @@ export function create_tasks(storage, fetcher = globalThis.fetch, global_concurr
         storage.stop(id, 'cancelled', '已取消');
         task?.controller.abort();
         queue.delete(id);
+        diagnostics.record(owner, 'info', 'task', '任务取消', { task_id: id });
         log_event('task', '任务取消', { task_id: id });
       }
       return storage.get(owner, id);

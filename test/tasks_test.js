@@ -7,6 +7,7 @@ import { create_http_server } from '../server/http.js';
 import { open_storage } from '../server/storage.js';
 import { create_tasks } from '../server/tasks.js';
 import { DEFAULT_RUN_PARAMETERS } from '../src/core/provider.js';
+import { create_diagnostics } from '../server/diagnostics.js';
 
 const FINAL_STATUSES = ['success', 'failed', 'partial', 'cancelled'];
 
@@ -152,6 +153,59 @@ async function wait_final(call, id) {
   }
   throw new Error('任务未在限定时间内结束');
 }
+
+test('调试日志限制每个会话的容量，匿名请求看不到其它会话', () => {
+  const logs = create_diagnostics();
+  const { limit } = logs.read('a');
+  for (let i = 0; i < limit + 3; i++) logs.record('a', 'info', 'task', String(i));
+  assert.equal(logs.read('a').entries.length, limit);
+  assert.equal(logs.read('a').entries[0].message, '3');
+  assert.deepEqual(logs.read('b').entries, []);
+  assert.deepEqual(logs.read(null).entries, []);
+});
+
+test('流式错误保留最近八帧摘要并隔离不同会话', async () => {
+  const line = delta => `data: ${JSON.stringify({ choices: [{ delta }] })}\n`;
+  const data = line({ reasoning_content: 'private-thinking' }) + line({ content: 'private-content' }).repeat(10) + 'data: {"error":{"message":"private-upstream"}}\n';
+  await with_api(async () => new Response(data), async call => {
+    const body = JSON.parse(submission_body(['private-model']));
+    body.api_key = 'private-key';
+    body.prompt = 'private-prompt';
+    body.endpoint = 'https://example.com/private-path';
+    body.run_parameters.stream = true;
+    const task = await call('tasks', { method: 'POST', headers: { 'idempotency-key': 'private-idempotency' }, body: JSON.stringify(body) });
+    assert.equal(task.status, 202);
+    assert.equal((await wait_final(call, task.body.id)).status, 'failed');
+    const { entries } = (await call('debug')).body;
+    const failure = entries.at(-1);
+    assert.equal(failure.level, 'error');
+    assert.equal(failure.task_id, task.body.id);
+    assert.equal(failure.run_id, task.body.runs[0].id);
+    assert.equal(failure.phase, 'streaming');
+    assert.equal(failure.stream_done, false);
+    assert.equal(failure.frame_count, 12);
+    assert.equal(failure.frames.length, 8);
+    assert.equal(failure.frames.at(-1).kind, 'error');
+    assert.equal(failure.received, 'private-content'.length * 10);
+    assert.ok(entries.some(event => event.phase === 'thinking'));
+    assert.doesNotMatch(JSON.stringify(entries), /private-/);
+    assert.deepEqual((await call('debug', { anonymous: true })).body.entries, []);
+    assert.deepEqual((await call('debug')).body.entries, []);
+  });
+});
+
+test('模型列表失败记录实际上游状态，不含错误正文', async () => {
+  await with_api(async () => new Response('private-body', { status: 429 }), async call => {
+    const result = await call('models', { method: 'POST', body: submission_body(['test']) });
+    assert.equal(result.status, 502);
+    const { entries } = (await call('debug')).body;
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].scope, 'models');
+    assert.equal(entries[0].level, 'error');
+    assert.equal(entries[0].status, 429);
+    assert.doesNotMatch(JSON.stringify(entries), /private-body/);
+  });
+});
 
 test('任务列表分页参数与总数', async () => {
   await with_api(ok_fetcher(), async call => {

@@ -147,6 +147,7 @@ export async function request(fetcher, endpoint, key, path, body, options = {}) 
   const pending = open_request(fetcher, endpoint, key, path, body, options);
   try {
     const response = await send_request(pending);
+    options?.on_response?.(response.status);
     try {
       return await pending.wait(response.json());
     } catch (error) {
@@ -237,13 +238,28 @@ export async function request_stream(fetcher, endpoint, key, path, body, options
   let phase = 'waiting';
   try {
     const response = await send_request(pending);
+    options?.on_response?.(response.status);
     pending.limit(STREAM_MAX_DURATION_MS);
     error_type = 'interrupted';
     let text = '';
     const handle = line => {
-      if (/^event:\s*error\s*$/i.test(line.trim())) throw response_error('流式接口返回异常', 'invalid_response');
-      const piece = stream_line_content(line);
-      if (!piece) return false;
+      if (/^event:\s*error\s*$/i.test(line.trim())) {
+        options?.on_frame?.('error', line.length);
+        throw response_error('流式接口返回异常', 'invalid_response');
+      }
+      let piece;
+      try {
+        piece = stream_line_content(line);
+      } catch (error) {
+        options?.on_frame?.('error', line.length);
+        throw error;
+      }
+      if (!piece) {
+        if (/^\s*data:\s*\S/.test(line)) options?.on_frame?.('ignored', line.length);
+        return false;
+      }
+      const kind = piece.done ? 'done' : piece.finish_reason != null ? 'finish' : piece.content ? 'content' : piece.thinking ? 'thinking' : 'metadata';
+      options?.on_frame?.(kind, line.length);
       if (piece.done) {
         stream_done = true;
         return true;

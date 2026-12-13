@@ -1,4 +1,5 @@
 import { cancelled_error, request } from './provider.js';
+import { client_event } from './client_log.js';
 
 const RUN_PHASES = new Set(['waiting', 'thinking', 'streaming']);
 const MAX_LIST_LIMIT = 100;
@@ -82,9 +83,17 @@ export function create_task_api(fetcher, timeout_ms) {
     return response;
   }
 
-  const dispatch = (path, body, signal, idempotency_key) => request(
-    path === 'tasks' && body ? probe_fetcher : fetcher, '/api', '', path, body, { signal, timeout_ms, idempotency_key }
-  );
+  async function dispatch(path, body, signal, idempotency_key) {
+    try {
+      return await request(path === 'tasks' && body ? probe_fetcher : fetcher,
+        '/api', '', path, body, { signal, timeout_ms, idempotency_key });
+    } catch (error) {
+      if (!signal?.aborted && !error.cancelled && !error.status) {
+        client_event(error.timeout ? '应用请求超时' : '应用连接或响应异常', { operation: path.split(/[/?]/)[0] });
+      }
+      throw error;
+    }
+  }
 
   function init_session() {
     if (!session) {
@@ -153,6 +162,7 @@ export function create_task_api(fetcher, timeout_ms) {
         });
       } catch {
         if (signal?.aborted) throw signal.reason ?? cancelled_error();
+        client_event(controller.signal.aborted ? '删除请求超时' : '删除请求连接失败');
         throw controller.signal.aborted
           ? Object.assign(new Error('删除请求超时，请刷新任务列表后重试'), { status: 0, timeout: true })
           : Object.assign(new Error('接口连接失败，请检查网络后重试'), { status: 0, retryable: true });

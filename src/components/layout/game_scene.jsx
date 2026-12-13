@@ -5,6 +5,7 @@ import { add_harbor, STATIONS } from '@/game/harbor';
 import { make_station } from '@/game/stations';
 import { make_pilot } from '@/game/pilot';
 import { create_controls } from '@/game/controls';
+import { client_event } from '@/core/client_log';
 
 function release(scene) {
   const resources = new Set([scene.background, scene.environment]);
@@ -40,6 +41,7 @@ function GameScene({ active, on_select, theme, input }) {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance', alpha: false });
     if (!context) {
+      client_event('三维渲染初始化失败');
       set_offline(true);
       return;
     }
@@ -120,7 +122,10 @@ function GameScene({ active, on_select, theme, input }) {
       }
       input.marker?.setAttribute('transform', `translate(${location.x} ${location.z}) rotate(${-yaw * 180 / Math.PI})`);
     }
-    const lost = () => set_offline(true);
+    const lost = () => {
+      client_event('三维渲染上下文丢失');
+      set_offline(true);
+    };
     const restored = () => { set_offline(false); dirty = true; };
     canvas.addEventListener('webglcontextlost', lost);
     canvas.addEventListener('webglcontextrestored', restored);

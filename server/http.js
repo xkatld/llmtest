@@ -70,6 +70,7 @@ async function serve_file(response, root, pathname) {
 export function create_http_server(tasks, root) {
   return createServer(async (request, response) => {
     const started = performance.now();
+    let owner = null;
     let logged_path = '';
     try { logged_path = new URL(request.url, 'http://localhost').pathname; } catch { logged_path = ''; }
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -89,12 +90,15 @@ export function create_http_server(tasks, root) {
         throw new RequestError('不允许跨站请求', 403);
       }
       if (pathname === '/api/health' && method === 'GET') return json(response, 200, { ok: true });
-      const owner = session(request, response);
+      owner = session(request, response);
       if (pathname === '/api/session' && method === 'GET') return json(response, 200, { ok: true });
+      if (pathname === '/api/debug' && method === 'GET') {
+        return json(response, 200, tasks.diagnostics.read(owner));
+      }
       if (pathname === '/api/models' && method === 'POST') {
         const controller = new AbortController();
         response.once('close', () => controller.abort());
-        const models = await tasks.models(await read_body(request), controller.signal);
+        const models = await tasks.models(await read_body(request), controller.signal, owner);
         return json(response, 200, { models });
       }
       if (pathname === '/api/tasks') {
@@ -131,6 +135,13 @@ export function create_http_server(tasks, root) {
       return json(response, action === 'resume' ? 202 : 200, data);
     } catch (error) {
       if (response.destroyed) return;
+      if (owner && !error.diagnosed && logged_path !== '/api/debug') {
+        tasks.diagnostics.record(owner, 'error', 'http', '应用接口请求失败', {
+          operation: logged_path === '/api/models' ? 'models' : 'tasks',
+          status: error instanceof RequestError ? error.status : 500,
+          duration_ms: Math.round(performance.now() - started)
+        });
+      }
       if (error instanceof RequestError) return json(response, error.status, { error: error.message });
       json(response, 500, { error: '服务内部错误' });
     }
